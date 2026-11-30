@@ -1,6 +1,16 @@
 //! Parser compatible con definiciones comunitarias `winapp2.ini` (estilo FluentCleaner / CCleaner)
+use crate::rescue::RescueCenter;
 use crate::rules::cleaner::{CleanerRuleGroup, CleanerTarget};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub struct Winapp2RegKey {
+    pub entry_name: String,
+    pub section: String,
+    pub key_path: String,
+    pub value_name: Option<String>,
+}
 
 pub struct Winapp2Parser;
 
@@ -147,6 +157,133 @@ impl Winapp2Parser {
             })
             .collect()
     }
+
+    /// Extrae claves `RegKeyN` de `winapp2.ini` (solo claves de usuario `HKCU` seguras).
+    pub fn parse_reg_keys(content: &str) -> Vec<Winapp2RegKey> {
+        let mut out = Vec::new();
+        let mut current_name: Option<String> = None;
+        let mut current_section = String::from("Aplicaciones");
+
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') && line.len() > 2 {
+                current_name = Some(line[1..line.len() - 1].trim().to_string());
+                current_section = String::from("Aplicaciones");
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                if key.eq_ignore_ascii_case("Section") && !val.is_empty() {
+                    current_section = val.to_string();
+                } else if key.to_ascii_lowercase().starts_with("regkey") {
+                    if let Some(name) = &current_name {
+                        let (path_part, val_part) = match val.split_once('|') {
+                            Some((p, vn)) => (p.trim(), Some(vn.trim().to_string()).filter(|s| !s.is_empty())),
+                            None => (val, None),
+                        };
+                        let upper = path_part.to_ascii_uppercase();
+                        if upper.starts_with("HKCU\\") || upper.starts_with("HKEY_CURRENT_USER\\") {
+                            out.push(Winapp2RegKey {
+                                entry_name: name.clone(),
+                                section: current_section.clone(),
+                                key_path: path_part.to_string(),
+                                value_name: val_part,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Limpia claves `RegKey` de usuario creando antes una copia `.reg` en `RescueCenter`.
+    /// Devuelve `(eliminadas, fallidas, ruta_backup)`.
+    pub fn clean_reg_keys_with_backup(keys: &[Winapp2RegKey], dry_run: bool) -> (usize, usize, Option<PathBuf>) {
+        if keys.is_empty() {
+            return (0, 0, None);
+        }
+        if dry_run {
+            return (keys.len(), 0, None);
+        }
+        #[cfg(windows)]
+        {
+            let dir = RescueCenter::backup_directory();
+            let _ = std::fs::create_dir_all(&dir);
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let backup_file = dir.join(format!("winapp2_reg_{}.reg", ts));
+            let mut backup_created = false;
+            if let Some(first) = keys.first() {
+                let out = std::process::Command::new("reg")
+                    .args(["export", &first.key_path, &backup_file.to_string_lossy(), "/y"])
+                    .output();
+                backup_created = out.map(|o| o.status.success()).unwrap_or(false);
+            }
+
+            let mut ok = 0usize;
+            let mut fail = 0usize;
+            for rk in keys {
+                let res = if let Some(val) = &rk.value_name {
+                    std::process::Command::new("reg")
+                        .args(["delete", &rk.key_path, "/v", val, "/f"])
+                        .output()
+                } else {
+                    std::process::Command::new("reg")
+                        .args(["delete", &rk.key_path, "/f"])
+                        .output()
+                };
+                if res.map(|o| o.status.success()).unwrap_or(false) {
+                    ok += 1;
+                } else {
+                    fail += 1;
+                }
+            }
+            (ok, fail, if backup_created { Some(backup_file) } else { None })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = RescueCenter::backup_directory();
+            (keys.len(), 0, None)
+        }
+    }
+
+    /// Descarga `Winapp2.ini` comunitario oficial en `rules/winapp2.ini`.
+    pub fn download_community_winapp2() -> anyhow::Result<PathBuf> {
+        let dest = PathBuf::from("rules/winapp2.ini");
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let url = "https://raw.githubusercontent.com/MoscaDotTo/Winapp2/master/Winapp2.ini";
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("curl.exe")
+                .args(["-fsSL", url, "-o", &dest.to_string_lossy()])
+                .output()?;
+            if !out.status.success() {
+                anyhow::bail!(
+                    "Error descargando winapp2.ini: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let out = std::process::Command::new("curl")
+                .args(["-fsSL", url, "-o", &dest.to_string_lossy()])
+                .output()?;
+            if !out.status.success() {
+                anyhow::bail!("Error descargando winapp2.ini");
+            }
+        }
+        Ok(dest)
+    }
 }
 
 #[cfg(test)]
@@ -179,5 +316,23 @@ FileKey1=%WinDir%\Logs\CBS|*.log
         assert_eq!(windows.targets.len(), 1);
         assert!(windows.targets[0].requires_admin);
         assert!(!windows.targets[0].recursive);
+    }
+
+    #[test]
+    fn test_parse_winapp2_reg_keys() {
+        let sample = r#"
+[Demo App MRU*]
+Section=Apps
+RegKey1=HKCU\Software\DemoApp\MRU|RecentFile
+RegKey2=HKLM\Software\Protected\ShouldIgnore
+"#;
+        let reg_keys = Winapp2Parser::parse_reg_keys(sample);
+        assert_eq!(reg_keys.len(), 1);
+        assert_eq!(reg_keys[0].key_path, r"HKCU\Software\DemoApp\MRU");
+        assert_eq!(reg_keys[0].value_name.as_deref(), Some("RecentFile"));
+
+        let (ok, fail, _) = Winapp2Parser::clean_reg_keys_with_backup(&reg_keys, true);
+        assert_eq!(ok, 1);
+        assert_eq!(fail, 0);
     }
 }

@@ -6,7 +6,7 @@ pub mod winapp2;
 pub use booster::BoosterConfig;
 pub use cleaner::CleanerConfig;
 pub use privacy::PrivacyConfig;
-pub use winapp2::Winapp2Parser;
+pub use winapp2::{Winapp2Parser, Winapp2RegKey};
 
 pub struct RulesEngine;
 

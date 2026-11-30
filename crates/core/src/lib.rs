@@ -57,7 +57,7 @@ pub use network_booster::{NetworkBackupState, NetworkBooster, NetworkOptimizatio
 pub use power_plan::{PowerPlanOptimizer, PowerSchemeInfo};
 pub use privacy::{PrivacyCheckResult, PrivacyEngine, SettingStatus};
 pub use rescue::{BackupEntry, RescueCenter, RestorePointInfo};
-pub use rules::RulesEngine;
+pub use rules::{RulesEngine, Winapp2Parser, Winapp2RegKey};
 pub use scheduled_tasks::{ScheduledTaskItem, ScheduledTaskManager};
 pub use session_log::{CleanSessionRecord, SessionLogManager};
 pub use security::is_elevated;

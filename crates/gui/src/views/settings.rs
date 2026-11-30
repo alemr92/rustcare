@@ -39,6 +39,7 @@ pub struct SettingsView {
     pub new_exclusion_path: String,
     pub status_message: Option<String>,
     pub current_username: String,
+    pub weekly_silent_clean: bool,
 }
 
 impl Default for SettingsView {
@@ -58,6 +59,7 @@ impl Default for SettingsView {
             new_exclusion_path: String::new(),
             status_message: None,
             current_username: username,
+            weekly_silent_clean: AutomationEngine::is_weekly_silent_clean_enabled(),
         }
     }
 }
@@ -1052,6 +1054,28 @@ impl SettingsView {
             .show(ui, |ui| {
                 checkbox_item(ui, &mut self.prefs.auto_clean_on_browser_close, "Limpiar rastros de privacidad automáticamente al cerrar navegadores");
                 checkbox_item(ui, &mut self.prefs.auto_clean_on_shutdown, "Vaciar archivos temporales al apagar el equipo");
+                ui.add_space(6.0);
+                if checkbox_item(
+                    ui,
+                    &mut self.weekly_silent_clean,
+                    "Programar limpieza silenciosa semanal en Windows (domingos 10:00 · --clean-silent)",
+                )
+                .changed()
+                {
+                    match AutomationEngine::set_weekly_silent_clean(self.weekly_silent_clean) {
+                        Ok(()) => {
+                            self.status_message = Some(if self.weekly_silent_clean {
+                                "Tarea semanal programada en Windows Task Scheduler.".into()
+                            } else {
+                                "Tarea semanal eliminada de Windows Task Scheduler.".into()
+                            });
+                        }
+                        Err(e) => {
+                            self.weekly_silent_clean = !self.weekly_silent_clean;
+                            self.status_message = Some(format!("Error al programar tarea: {}", e));
+                        }
+                    }
+                }
             });
     }
 

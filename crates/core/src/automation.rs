@@ -203,6 +203,68 @@ impl AutomationEngine {
             false
         }
     }
+
+    #[cfg(windows)]
+    const WEEKLY_TASK_NAME: &'static str = "RustCare Weekly Silent Clean";
+
+    /// Comprueba si existe la tarea programada semanal de limpieza silenciosa (`--clean-silent`)
+    pub fn is_weekly_silent_clean_enabled() -> bool {
+        #[cfg(windows)]
+        {
+            Command::new("schtasks")
+                .args(["/Query", "/TN", Self::WEEKLY_TASK_NAME])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Crea o elimina la tarea semanal en Windows Task Scheduler ejecutando `--live --clean-silent`
+    pub fn set_weekly_silent_clean(enabled: bool) -> anyhow::Result<()> {
+        #[cfg(windows)]
+        {
+            if enabled {
+                let exe = env::current_exe()?.to_string_lossy().to_string();
+                let tr = format!("\"{}\" --live --clean-silent", exe);
+                let out = Command::new("schtasks")
+                    .args([
+                        "/Create",
+                        "/SC",
+                        "WEEKLY",
+                        "/D",
+                        "SUN",
+                        "/ST",
+                        "10:00",
+                        "/TN",
+                        Self::WEEKLY_TASK_NAME,
+                        "/TR",
+                        &tr,
+                        "/F",
+                    ])
+                    .output()?;
+                if !out.status.success() {
+                    anyhow::bail!(
+                        "No se pudo crear la tarea programada: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                }
+            } else {
+                let _ = Command::new("schtasks")
+                    .args(["/Delete", "/TN", Self::WEEKLY_TASK_NAME, "/F"])
+                    .output();
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = enabled;
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +274,11 @@ mod tests {
     #[test]
     fn test_autostart_query_runs() {
         let _ = AutomationEngine::is_autostart_enabled();
+    }
+
+    #[test]
+    fn test_weekly_silent_clean_query() {
+        let _ = AutomationEngine::is_weekly_silent_clean_enabled();
     }
 
     #[test]

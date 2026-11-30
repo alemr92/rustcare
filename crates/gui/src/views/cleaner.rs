@@ -5,7 +5,7 @@ use crate::widgets::{checkbox_item, danger_button, ghost_button, neon_button};
 use eframe::egui::{self, Color32, RichText, ScrollArea, Ui};
 use rustcare_core::cleaner::{CleanerEngine, FullCleanResult, FullScanResult};
 use rustcare_core::dism_cleanup::{DismEngine, UpdateLeftoverStatus};
-use rustcare_core::rules::{CleanerConfig, RulesEngine};
+use rustcare_core::rules::{CleanerConfig, RulesEngine, Winapp2Parser, Winapp2RegKey};
 use rustcare_core::security::is_elevated;
 use rustcare_core::session_log::{CleanSessionRecord, SessionLogManager};
 
@@ -32,6 +32,7 @@ pub struct CleanerView {
     pub update_leftovers: Option<UpdateLeftoverStatus>,
     pub confirm_delete_win_old: bool,
     pub status_note: Option<String>,
+    pub winapp2_reg_keys: Vec<Winapp2RegKey>,
 }
 
 impl CleanerView {
@@ -47,6 +48,10 @@ impl CleanerView {
             }
         }
 
+        let reg_keys = std::fs::read_to_string("rules/winapp2.ini")
+            .map(|raw| Winapp2Parser::parse_reg_keys(&raw))
+            .unwrap_or_default();
+
         Self {
             config,
             selected_targets: selected,
@@ -60,6 +65,7 @@ impl CleanerView {
             update_leftovers: None,
             confirm_delete_win_old: false,
             status_note: None,
+            winapp2_reg_keys: reg_keys,
         }
     }
 
@@ -148,11 +154,39 @@ impl CleanerView {
                     if let Ok(new_cfg) = RulesEngine::load_cleaner_rules_with_winapp2(None) {
                         let winapp_groups = new_cfg.groups.iter().filter(|g| g.id.starts_with("winapp2")).count();
                         self.config = new_cfg;
+                        self.winapp2_reg_keys = std::fs::read_to_string("rules/winapp2.ini")
+                            .map(|raw| Winapp2Parser::parse_reg_keys(&raw))
+                            .unwrap_or_default();
                         self.status_note = Some(if winapp_groups > 0 {
-                            format!("Reglas recargadas: {} grupo(s) de winapp2.ini activos.", winapp_groups)
+                            format!(
+                                "Reglas recargadas: {} grupo(s) y {} RegKey HKCU de winapp2.ini activos.",
+                                winapp_groups,
+                                self.winapp2_reg_keys.len()
+                            )
                         } else {
                             "Reglas base recargadas (coloca winapp2.ini en rules/winapp2.ini para importar más).".into()
                         });
+                    }
+                }
+                if ghost_button(ui, "Descargar winapp2.ini", Some(150.0)).clicked() {
+                    match Winapp2Parser::download_community_winapp2() {
+                        Ok(path) => {
+                            if let Ok(new_cfg) = RulesEngine::load_cleaner_rules_with_winapp2(Some(&path)) {
+                                let winapp_groups = new_cfg.groups.iter().filter(|g| g.id.starts_with("winapp2")).count();
+                                self.config = new_cfg;
+                                self.winapp2_reg_keys = std::fs::read_to_string(&path)
+                                    .map(|raw| Winapp2Parser::parse_reg_keys(&raw))
+                                    .unwrap_or_default();
+                                self.status_note = Some(format!(
+                                    "winapp2.ini descargado: {} grupo(s) y {} RegKey HKCU cargados.",
+                                    winapp_groups,
+                                    self.winapp2_reg_keys.len()
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            self.status_note = Some(format!("No se pudo descargar winapp2.ini: {}", e));
+                        }
                     }
                 }
             });
@@ -333,6 +367,45 @@ impl CleanerView {
                                         self.confirm_delete_win_old = true;
                                     }
                                 }
+                            }
+                        });
+                    });
+                });
+                ui.add_space(6.0);
+            }
+
+            if (self.current_tab == CleanerFilterTab::All || self.current_tab == CleanerFilterTab::SystemJunk)
+                && !self.winapp2_reg_keys.is_empty()
+            {
+                RustCareTheme::card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Claves de Registro winapp2.ini ({} claves HKCU detectadas)",
+                                    self.winapp2_reg_keys.len()
+                                ))
+                                .size(13.5)
+                                .strong()
+                                .color(RustCareTheme::TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new("Se exportará automáticamente una copia .reg en el Centro de Rescate antes de limpiar.")
+                                    .small()
+                                    .color(RustCareTheme::TEXT_MUTED),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if danger_button(ui, "Limpiar RegKey (con .reg)", Some(175.0)).clicked() {
+                                let (ok, fail, backup) = Winapp2Parser::clean_reg_keys_with_backup(&self.winapp2_reg_keys, false);
+                                let bkp_msg = backup
+                                    .map(|p| format!(" · Backup: {}", p.display()))
+                                    .unwrap_or_default();
+                                self.status_note = Some(format!(
+                                    "Registro winapp2: {} limpiadas, {} omitidas/fallo{}.",
+                                    ok, fail, bkp_msg
+                                ));
                             }
                         });
                     });
