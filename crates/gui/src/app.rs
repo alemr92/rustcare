@@ -67,6 +67,7 @@ pub struct RustCareApp {
     pub screenshot_path: Option<String>,
     screenshot_frames: u32,
     screenshot_requested: bool,
+    pub mini_mode: bool,
 
     // Canales asíncronos para evitar congelamientos de UI
     sender: Sender<AppEvent>,
@@ -106,7 +107,7 @@ impl RustCareApp {
 
     pub fn new(_cc: &eframe::CreationContext<'_>, is_sandbox: bool) -> Self {
         let (sender, receiver) = crossbeam_channel::unbounded();
-        let cleaner_config = RulesEngine::load_cleaner_rules()
+        let cleaner_config = RulesEngine::load_cleaner_rules_with_winapp2(None)
             .unwrap_or_else(|_| rustcare_core::rules::CleanerConfig { groups: Vec::new() });
 
         let backend: Arc<dyn SystemBackend> = if is_sandbox {
@@ -132,6 +133,7 @@ impl RustCareApp {
             screenshot_path: None,
             screenshot_frames: 0,
             screenshot_requested: false,
+            mini_mode: false,
             sender,
             receiver,
         }
@@ -227,6 +229,15 @@ impl RustCareApp {
                             rustcare_core::cleaner::CleanerEngine::format_bytes(res.total_bytes_freed)
                         ),
                     );
+                    let _ = rustcare_core::SessionLogManager::record_session(rustcare_core::CleanSessionRecord {
+                        timestamp_utc: rustcare_core::SessionLogManager::current_timestamp_utc(),
+                        mode: if self.backend.is_sandbox() { "GUI (Sandbox)".into() } else { "GUI".into() },
+                        items_deleted: res.total_files_deleted,
+                        bytes_freed: res.total_bytes_freed,
+                        failed_count: res.total_failures,
+                        targets_summary: res.target_results.iter().map(|t| t.target_id.clone()).collect(),
+                    });
+                    self.cleaner_view.session_history = rustcare_core::SessionLogManager::load_history();
                     self.cleaner_view.clean_result = Some(res);
                     if let Some(scan) = &mut self.cleaner_view.scan_result {
                         scan.total_bytes = 0;
@@ -391,6 +402,41 @@ impl eframe::App for RustCareApp {
 
                         ui.add_space(6.0);
 
+                        // Píldora Modo Mini (estilo FluentCleaner Classic Mini Mode)
+                        let mini_lbl = if self.mini_mode { "Expandir" } else { "Modo Mini" };
+                        let mini_size = Vec2::new(82.0, 24.0);
+                        let (mini_rect, mini_resp) = ui.allocate_exact_size(mini_size, egui::Sense::click());
+                        let mp = ui.painter();
+                        mp.rect_filled(
+                            mini_rect,
+                            CornerRadius::same(12),
+                            if mini_resp.hovered() { RustCareTheme::BG_HOVER } else { RustCareTheme::BG_ELEVATED },
+                        );
+                        mp.rect_stroke(
+                            mini_rect,
+                            CornerRadius::same(12),
+                            Stroke::new(1.0_f32, if self.mini_mode || mini_resp.hovered() { RustCareTheme::ACCENT_TEAL } else { RustCareTheme::BORDER_SUBTLE }),
+                            StrokeKind::Inside,
+                        );
+                        mp.text(
+                            mini_rect.center(),
+                            Align2::CENTER_CENTER,
+                            mini_lbl,
+                            FontId::proportional(11.0),
+                            if self.mini_mode || mini_resp.hovered() { Color32::WHITE } else { RustCareTheme::TEXT_MUTED },
+                        );
+                        if mini_resp.clicked() {
+                            self.mini_mode = !self.mini_mode;
+                            let target_size = if self.mini_mode {
+                                Vec2::new(400.0, 270.0)
+                            } else {
+                                Vec2::new(1150.0, 720.0)
+                            };
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(target_size));
+                        }
+
+                        ui.add_space(6.0);
+
                         // Área central libre de la barra para arrastrar la ventana sin bordes
                         let drag_w = ui.available_width().max(20.0);
                         let (_drag_rect, drag_resp) = ui.allocate_exact_size(Vec2::new(drag_w, 32.0), egui::Sense::drag());
@@ -404,6 +450,7 @@ impl eframe::App for RustCareApp {
         // =====================================================================
         // 2. SIDEBAR IZQUIERDA EXACTA (width: 210.0px, fondo #0D1118, borde #232D3F)
         // =====================================================================
+        if !self.mini_mode {
         egui::SidePanel::left("sidebar")
             .exact_width(210.0)
             .show_separator_line(false)
@@ -596,6 +643,7 @@ impl eframe::App for RustCareApp {
                         });
                 });
             });
+        }
 
         // =====================================================================
         // 3. CONTENIDO PRINCIPAL CENTRAL
@@ -605,6 +653,55 @@ impl eframe::App for RustCareApp {
             .show(ctx, |ui| {
                 let time = ui.input(|i| i.time) as f32;
                 RustCareTheme::draw_ambient_mesh_glow(ui.painter(), ui.max_rect(), time);
+
+                if self.mini_mode {
+                    let snap = self.backend.get_metrics();
+                    RustCareTheme::glass_card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Modo Mini Rápido").size(15.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("CPU {:.0}% · RAM {:.0}%", snap.cpu_global_percent, snap.memory_usage_percent))
+                                        .size(12.0)
+                                        .color(RustCareTheme::ACCENT_CYAN),
+                                );
+                            });
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if crate::widgets::neon_button(ui, "Analizar 1-Clic", Some(165.0)).clicked() {
+                                self.mini_mode = false;
+                                self.current_section = NavSection::Care;
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1150.0, 720.0)));
+                            }
+                            ui.add_space(8.0);
+                            if crate::widgets::ghost_button(ui, "Liberar RAM", Some(165.0)).clicked() {
+                                let res = self.backend.clean_ram();
+                                self.toasts.success("RAM Optimizada", format!("{} procesos compactados", res.processes_cleaned));
+                            }
+                        });
+                        ui.add_space(10.0);
+                        if let Some(last) = self.cleaner_view.session_history.first() {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Última limpieza: {} ({})",
+                                    rustcare_core::cleaner::CleanerEngine::format_bytes(last.bytes_freed),
+                                    last.timestamp_utc
+                                ))
+                                .size(11.0)
+                                .color(RustCareTheme::TEXT_MUTED),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("Listo para mantener tu PC rápido y limpio.")
+                                    .size(11.0)
+                                    .color(RustCareTheme::TEXT_MUTED),
+                            );
+                        }
+                    });
+                    return;
+                }
 
                 match self.current_section {
                     NavSection::Care => {

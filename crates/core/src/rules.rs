@@ -1,10 +1,12 @@
 pub mod booster;
 pub mod cleaner;
 pub mod privacy;
+pub mod winapp2;
 
 pub use booster::BoosterConfig;
 pub use cleaner::CleanerConfig;
 pub use privacy::PrivacyConfig;
+pub use winapp2::Winapp2Parser;
 
 pub struct RulesEngine;
 
@@ -15,6 +17,21 @@ impl RulesEngine {
 
     pub fn load_cleaner_rules() -> anyhow::Result<CleanerConfig> {
         let config: CleanerConfig = toml::from_str(Self::CLEANER_RULES_TOML)?;
+        Ok(config)
+    }
+
+    /// Carga `cleaner_rules.toml` y fusiona definiciones `winapp2.ini` si existe el archivo indicado o `rules/winapp2.ini`.
+    pub fn load_cleaner_rules_with_winapp2(ini_path: Option<&std::path::Path>) -> anyhow::Result<CleanerConfig> {
+        let mut config = Self::load_cleaner_rules()?;
+        let candidate = ini_path
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("rules/winapp2.ini"));
+        if candidate.exists() {
+            if let Ok(raw) = std::fs::read_to_string(&candidate) {
+                let extra_groups = Winapp2Parser::parse_str(&raw);
+                config.groups.extend(extra_groups);
+            }
+        }
         Ok(config)
     }
 

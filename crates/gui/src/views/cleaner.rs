@@ -4,8 +4,10 @@ use crate::theme::RustCareTheme;
 use crate::widgets::{checkbox_item, danger_button, ghost_button, neon_button};
 use eframe::egui::{self, Color32, RichText, ScrollArea, Ui};
 use rustcare_core::cleaner::{CleanerEngine, FullCleanResult, FullScanResult};
-use rustcare_core::rules::CleanerConfig;
+use rustcare_core::dism_cleanup::{DismEngine, UpdateLeftoverStatus};
+use rustcare_core::rules::{CleanerConfig, RulesEngine};
 use rustcare_core::security::is_elevated;
+use rustcare_core::session_log::{CleanSessionRecord, SessionLogManager};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CleanerFilterTab {
@@ -14,6 +16,7 @@ pub enum CleanerFilterTab {
     BrowserVacuum,
     WinSxsDism,
     EmptyFoldersShortcuts,
+    SessionHistory,
 }
 
 pub struct CleanerView {
@@ -25,6 +28,10 @@ pub struct CleanerView {
     pub is_cleaning: bool,
     pub show_explanations: bool,
     pub current_tab: CleanerFilterTab,
+    pub session_history: Vec<CleanSessionRecord>,
+    pub update_leftovers: Option<UpdateLeftoverStatus>,
+    pub confirm_delete_win_old: bool,
+    pub status_note: Option<String>,
 }
 
 impl CleanerView {
@@ -49,6 +56,10 @@ impl CleanerView {
             is_cleaning: false,
             show_explanations: true,
             current_tab: CleanerFilterTab::All,
+            session_history: SessionLogManager::load_history(),
+            update_leftovers: None,
+            confirm_delete_win_old: false,
+            status_note: None,
         }
     }
 
@@ -115,8 +126,9 @@ impl CleanerView {
                 (CleanerFilterTab::All, "Todo en Paralelo"),
                 (CleanerFilterTab::SystemJunk, "Basura del Sistema"),
                 (CleanerFilterTab::BrowserVacuum, "Navegadores (Vacuum)"),
-                (CleanerFilterTab::WinSxsDism, "WinSxS / DISM"),
+                (CleanerFilterTab::WinSxsDism, "WinSxS / Windows.old"),
                 (CleanerFilterTab::EmptyFoldersShortcuts, "Carpetas & Accesos Rotos"),
+                (CleanerFilterTab::SessionHistory, "Historial"),
             ];
 
             for (tab, label) in tabs {
@@ -129,11 +141,27 @@ impl CleanerView {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let toggle_txt = if self.show_explanations { "Ocultar Guía" } else { "Mostrar Guía" };
-                if ghost_button(ui, toggle_txt, Some(110.0)).clicked() {
+                if ghost_button(ui, toggle_txt, Some(105.0)).clicked() {
                     self.show_explanations = !self.show_explanations;
+                }
+                if ghost_button(ui, "Recargar winapp2.ini", Some(145.0)).clicked() {
+                    if let Ok(new_cfg) = RulesEngine::load_cleaner_rules_with_winapp2(None) {
+                        let winapp_groups = new_cfg.groups.iter().filter(|g| g.id.starts_with("winapp2")).count();
+                        self.config = new_cfg;
+                        self.status_note = Some(if winapp_groups > 0 {
+                            format!("Reglas recargadas: {} grupo(s) de winapp2.ini activos.", winapp_groups)
+                        } else {
+                            "Reglas base recargadas (coloca winapp2.ini en rules/winapp2.ini para importar más).".into()
+                        });
+                    }
                 }
             });
         });
+
+        if let Some(note) = &self.status_note {
+            ui.add_space(4.0);
+            ui.label(RichText::new(note).small().color(RustCareTheme::ACCENT_CYAN));
+        }
 
         ui.separator();
         ui.add_space(8.0);
@@ -179,9 +207,143 @@ impl CleanerView {
         }
 
         ScrollArea::vertical().show(ui, |ui| {
+            if self.current_tab == CleanerFilterTab::SessionHistory {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Historial Transparente de Limpiezas")
+                            .size(16.0)
+                            .strong()
+                            .color(RustCareTheme::ACCENT_CYAN),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost_button(ui, "Actualizar", Some(95.0)).clicked() {
+                            self.session_history = SessionLogManager::load_history();
+                        }
+                        if !self.session_history.is_empty() && ghost_button(ui, "Exportar informe", Some(135.0)).clicked() {
+                            let lines: Vec<String> = self.session_history.iter().map(SessionLogManager::export_report_text).collect();
+                            let out_path = SessionLogManager::history_file_path().with_file_name("clean_report.txt");
+                            if std::fs::write(&out_path, lines.join("\n")).is_ok() {
+                                self.status_note = Some(format!("Informe exportado en: {}", out_path.display()));
+                            }
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                if self.session_history.is_empty() {
+                    RustCareTheme::card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("Aún no hay sesiones de limpieza registradas. Al limpiar desde la GUI o con --clean-silent se guardará aquí cada detalle.")
+                                .color(RustCareTheme::TEXT_MUTED),
+                        );
+                    });
+                } else {
+                    for rec in &self.session_history {
+                        RustCareTheme::card_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&rec.timestamp_utc).strong().color(RustCareTheme::TEXT_PRIMARY));
+                                RustCareTheme::draw_badge(
+                                    ui,
+                                    &rec.mode,
+                                    RustCareTheme::ACCENT_CYAN,
+                                    Color32::from_rgba_unmultiplied(56, 189, 248, 25),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · {} ítems",
+                                            CleanerEngine::format_bytes(rec.bytes_freed),
+                                            rec.items_deleted
+                                        ))
+                                        .strong()
+                                        .color(RustCareTheme::SUCCESS_GREEN),
+                                    );
+                                });
+                            });
+                            if !rec.targets_summary.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("Categorías: {}", rec.targets_summary.join(", ")))
+                                        .small()
+                                        .color(RustCareTheme::TEXT_MUTED),
+                                );
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                }
+                return;
+            }
+
+            if self.current_tab == CleanerFilterTab::WinSxsDism {
+                RustCareTheme::card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Auditoría de Restos de Actualización (Windows.old / $WINDOWS.~BT)")
+                                    .size(14.0)
+                                    .strong()
+                                    .color(RustCareTheme::TEXT_PRIMARY),
+                            );
+                            if let Some(st) = &self.update_leftovers {
+                                let col = if st.windows_old_present || st.windows_bt_present {
+                                    RustCareTheme::WARNING_AMBER
+                                } else {
+                                    RustCareTheme::SUCCESS_GREEN
+                                };
+                                ui.label(RichText::new(&st.warning_message).small().color(col));
+                                if st.estimated_bytes > 0 {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Tamaño estimado detectado: {}",
+                                            CleanerEngine::format_bytes(st.estimated_bytes)
+                                        ))
+                                        .small()
+                                        .color(RustCareTheme::ACCENT_CYAN),
+                                    );
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new("Comprueba si existen carpetas de instalaciones anteriores de Windows.")
+                                        .small()
+                                        .color(RustCareTheme::TEXT_MUTED),
+                                );
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ghost_button(ui, "Comprobar Windows.old", Some(175.0)).clicked() {
+                                self.update_leftovers = Some(DismEngine::scan_update_leftovers());
+                                self.confirm_delete_win_old = false;
+                            }
+                            if let Some(st) = &self.update_leftovers {
+                                if st.windows_old_present || st.windows_bt_present {
+                                    if self.confirm_delete_win_old {
+                                        if ghost_button(ui, "Cancelar", Some(85.0)).clicked() {
+                                            self.confirm_delete_win_old = false;
+                                        }
+                                        if danger_button(ui, "Confirmar borrado", Some(140.0)).clicked() {
+                                            let res = DismEngine::clean_update_leftovers();
+                                            self.status_note = Some(res.output_message);
+                                            self.confirm_delete_win_old = false;
+                                            self.update_leftovers = Some(DismEngine::scan_update_leftovers());
+                                        }
+                                    } else if danger_button(ui, "Eliminar Windows.old", Some(155.0)).clicked() {
+                                        self.confirm_delete_win_old = true;
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
+                ui.add_space(6.0);
+            }
+
             for group in &self.config.groups {
                 let show_group = match self.current_tab {
                     CleanerFilterTab::All => true,
+                    CleanerFilterTab::SessionHistory => false,
                     CleanerFilterTab::SystemJunk => {
                         let n = group.name.to_lowercase();
                         n.contains("sistema") || n.contains("windows") || n.contains("temp") || n.contains("shader") || n.contains("caché") || n.contains("cache")
