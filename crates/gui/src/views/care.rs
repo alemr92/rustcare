@@ -11,8 +11,11 @@ use eframe::egui::{
 use rustcare_core::automation::AutomationEngine;
 use rustcare_core::backend::{SystemBackend, TurboBoostMode};
 use rustcare_core::cleaner::{CleanerEngine, FullScanResult};
+use rustcare_core::privacy::{PrivacyCheckResult, SettingStatus};
+use rustcare_core::registry_scanner::{RegistryIssue, SystemProtectionStatus};
 use rustcare_core::rescue::RescueCenter;
 use rustcare_core::shield::ShieldScanResult;
+use rustcare_core::shortcuts::BrokenShortcut;
 use rustcare_core::startup::StartupEntry;
 use std::sync::Arc;
 use std::time::Instant;
@@ -64,6 +67,11 @@ pub struct CareView {
     pub last_scan_result: Option<FullScanResult>,
     pub last_shield_result: Option<ShieldScanResult>,
     pub last_startup_entries: Vec<StartupEntry>,
+    pub broken_shortcuts: Vec<BrokenShortcut>,
+    pub registry_issues: Vec<RegistryIssue>,
+    pub privacy_checks: Vec<PrivacyCheckResult>,
+    pub protection_status: Option<SystemProtectionStatus>,
+    pub outdated_apps_count: usize,
     pub detail_drawer: Option<CareDetailDrawer>,
     pub last_scan_time: Option<Instant>,
     pub auto_care_enabled: bool,
@@ -87,6 +95,11 @@ impl Default for CareView {
             last_scan_result: None,
             last_shield_result: None,
             last_startup_entries: Vec::new(),
+            broken_shortcuts: Vec::new(),
+            registry_issues: Vec::new(),
+            privacy_checks: Vec::new(),
+            protection_status: None,
+            outdated_apps_count: 0,
             detail_drawer: None,
             last_scan_time: None,
             auto_care_enabled: AutomationEngine::is_autostart_enabled(),
@@ -571,27 +584,62 @@ impl CareView {
                 }
                 CareDetailDrawer::Problems => {
                     let shield_opt = self.last_shield_result.clone();
+                    let prot_opt = self.protection_status.clone();
+                    let shortcuts_cnt = self.broken_shortcuts.len();
+                    let reg_cnt = self.registry_issues.len();
                     widgets::slide_over_drawer(
                         ui.ctx(),
                         &mut is_open,
-                        "Auditoría de Seguridad y Problemas",
-                        "Resultados reales de memoria y registro de Windows",
-                        if self.threats_found == 0 { RustCareTheme::ACCENT_EMERALD } else { RustCareTheme::ACCENT_CORAL },
-                        430.0,
+                        "Sumario de Seguridad y Problemas",
+                        "Escudo, Defender/Firewall, Registro y Accesos Directos",
+                        if self.threats_found == 0 && reg_cnt == 0 && shortcuts_cnt == 0 {
+                            RustCareTheme::ACCENT_EMERALD
+                        } else {
+                            RustCareTheme::ACCENT_AMBER
+                        },
+                        440.0,
                         |ui| {
                             if widgets::neon_button(ui, "Abrir RustCare Shield", Some(220.0)).clicked() {
                                 nav_request = Some(NavSection::Shield);
                             }
                             ui.add_space(10.0);
+
+                            if let Some(prot) = &prot_opt {
+                                RustCareTheme::card_frame().show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new("Protección Antivirus y Firewall").strong().color(RustCareTheme::TEXT_PRIMARY));
+                                    ui.label(
+                                        RichText::new(&prot.summary)
+                                            .size(12.0)
+                                            .color(if prot.antivirus_enabled && prot.firewall_enabled {
+                                                RustCareTheme::ACCENT_EMERALD
+                                            } else {
+                                                RustCareTheme::ACCENT_CORAL
+                                            }),
+                                    );
+                                });
+                                ui.add_space(6.0);
+                            }
+
+                            RustCareTheme::card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new("Resumen estilo Advanced SystemCare").strong().color(RustCareTheme::TEXT_PRIMARY));
+                                ui.label(RichText::new(format!("• Accesos directos inválidos: {}", shortcuts_cnt)).color(RustCareTheme::TEXT_PRIMARY));
+                                ui.label(RichText::new(format!("• Entradas de registro (MRU / Huérfanas): {}", reg_cnt)).color(RustCareTheme::TEXT_PRIMARY));
+                                ui.label(RichText::new(format!("• Programas desactualizados (WinGet): {}", self.outdated_apps_count)).color(RustCareTheme::TEXT_PRIMARY));
+                            });
+                            ui.add_space(8.0);
+
                             if let Some(sh) = shield_opt {
                                 RustCareTheme::card_frame().show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
                                     ui.label(RichText::new(format!("• Procesos analizados: {}", sh.processes_scanned)).color(RustCareTheme::TEXT_PRIMARY));
                                     ui.label(RichText::new(format!("• Claves de registro auditadas: {}", sh.registry_keys_scanned)).color(RustCareTheme::TEXT_PRIMARY));
-                                    ui.label(RichText::new("• Vectores comprobados: binarios en %TEMP%, suplantación svchost.exe, IFEO y AppInit_DLLs").size(11.5).color(RustCareTheme::TEXT_MUTED));
+                                    ui.label(RichText::new("• Vectores: %TEMP%, svchost.exe, IFEO y AppInit_DLLs").size(11.5).color(RustCareTheme::TEXT_MUTED));
                                 });
                                 ui.add_space(10.0);
                                 if sh.threats.is_empty() {
-                                    ui.label(RichText::new("✓ Sin amenazas ni persistencias maliciosas detectadas.").color(RustCareTheme::ACCENT_EMERALD));
+                                    ui.label(RichText::new("Sin amenazas ni persistencias maliciosas detectadas.").color(RustCareTheme::ACCENT_EMERALD));
                                 } else {
                                     for th in &sh.threats {
                                         RustCareTheme::card_frame().show(ui, |ui| {
@@ -602,7 +650,7 @@ impl CareView {
                                     }
                                 }
                             } else {
-                                ui.label(RichText::new("Ejecuta un análisis para ver los procesos y claves de registro auditadas.").color(RustCareTheme::TEXT_MUTED));
+                                ui.label(RichText::new("Ejecuta un análisis para ver los procesos y claves auditadas.").color(RustCareTheme::TEXT_MUTED));
                             }
                         },
                     );
@@ -613,22 +661,57 @@ impl CareView {
                     let threats = self.threats_found;
                     let ram_free = self.ram_free_pct;
                     let score = self.health_score;
+                    let priv_checks = self.privacy_checks.clone();
                     widgets::slide_over_drawer(
                         ui.ctx(),
                         &mut is_open,
-                        "Cálculo Transparente de Salud",
-                        "Cómo se calcula tu porcentaje de optimización",
+                        "Salud y Optimizaciones del Sistema",
+                        "Valor Actual vs Recomendación (estilo ASC)",
                         RustCareTheme::ACCENT_CYAN,
-                        420.0,
+                        440.0,
                         |ui| {
                             RustCareTheme::card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 ui.label(RichText::new(format!("Puntuación actual: {} / 100", score)).size(16.0).strong().color(RustCareTheme::ACCENT_CYAN));
                                 ui.add_space(8.0);
-                                ui.label(RichText::new(format!("• Basura acumulada: {}", CleanerEngine::format_bytes(bytes))).color(RustCareTheme::TEXT_PRIMARY));
+                                ui.label(RichText::new(format!("• Basura y rastros: {}", CleanerEngine::format_bytes(bytes))).color(RustCareTheme::TEXT_PRIMARY));
                                 ui.label(RichText::new(format!("• Programas activos en inicio: {}", enabled_cnt)).color(RustCareTheme::TEXT_PRIMARY));
                                 ui.label(RichText::new(format!("• Amenazas de seguridad: {}", threats)).color(RustCareTheme::TEXT_PRIMARY));
                                 ui.label(RichText::new(format!("• Memoria RAM libre: {:.0}%", ram_free)).color(RustCareTheme::TEXT_PRIMARY));
                             });
+                            ui.add_space(10.0);
+
+                            let optimizable: Vec<&PrivacyCheckResult> = priv_checks
+                                .iter()
+                                .filter(|c| matches!(c.status, SettingStatus::NeedsOptimization))
+                                .collect();
+                            ui.label(
+                                RichText::new(format!("Optimizaciones del Sistema ({} pendientes)", optimizable.len()))
+                                    .size(13.5)
+                                    .strong()
+                                    .color(RustCareTheme::TEXT_PRIMARY),
+                            );
+                            ui.add_space(6.0);
+                            if optimizable.is_empty() {
+                                ui.label(RichText::new("Todas las optimizaciones de interfaz y privacidad están al día.").size(12.0).color(RustCareTheme::ACCENT_EMERALD));
+                            } else {
+                                for chk in optimizable.iter().take(8) {
+                                    RustCareTheme::card_frame().show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(&chk.setting.name).size(12.5).strong().color(RustCareTheme::TEXT_PRIMARY));
+                                        let cur_str = chk.current_value.map(|v| v.to_string()).unwrap_or_else(|| "Predet.".into());
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Valor Actual: {}  →  Recomendación: {}",
+                                                cur_str, chk.setting.recommended_value
+                                            ))
+                                            .size(11.5)
+                                            .color(RustCareTheme::ACCENT_CYAN),
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                }
+                            }
                         },
                     );
                 }

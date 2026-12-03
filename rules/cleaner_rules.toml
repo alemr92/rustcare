@@ -580,3 +580,15 @@ requires_admin = false
 safety_level = "safe"
 why_it_exists = "Acelera la recarga de sitios web visitados en Opera."
 safe_to_delete_reason = "100% seguro. No borra contraseñas ni marcadores."
+
+[[groups.targets]]
+id = "thunderbird_cache"
+name = "Mozilla Thunderbird - Caché y Temporales"
+path = "%LOCALAPPDATA%\\Thunderbird\\Profiles"
+recursive = true
+patterns = ["*.tmp", "*.log", "cache2"]
+description = "Archivos temporales y caché de sesiones del cliente de correo Thunderbird."
+requires_admin = false
+safety_level = "safe"
+why_it_exists = "Thunderbird almacena cachés temporales de mensajes e imágenes remotas."
+safe_to_delete_reason = "100% seguro. No elimina tus correos ni cuentas configuradas."

@@ -37,6 +37,11 @@ pub enum AppEvent {
         shield_result: ShieldScanResult,
         startup_entries: Vec<StartupEntry>,
         ram_free_pct: f32,
+        broken_shortcuts: Vec<rustcare_core::BrokenShortcut>,
+        registry_issues: Vec<rustcare_core::RegistryIssue>,
+        privacy_checks: Vec<rustcare_core::PrivacyCheckResult>,
+        protection_status: rustcare_core::SystemProtectionStatus,
+        outdated_apps_count: usize,
     },
     CareCleanFinished {
         bytes_freed: u64,
@@ -151,11 +156,18 @@ impl RustCareApp {
                     shield_result,
                     startup_entries,
                     ram_free_pct,
+                    broken_shortcuts,
+                    registry_issues,
+                    privacy_checks,
+                    protection_status,
+                    outdated_apps_count,
                 } => {
                     let bytes_found = scan_result.total_bytes;
                     let files_found = scan_result.total_files;
                     let threats_found = shield_result.threats.len();
                     let enabled_startup = startup_entries.iter().filter(|e| e.is_enabled).count();
+                    let reg_count = registry_issues.len();
+                    let sc_count = broken_shortcuts.len();
 
                     // Cálculo transparente real de la puntuación de optimización
                     let junk_penalty = if bytes_found > 1024 * 1024 * 1024 {
@@ -167,10 +179,14 @@ impl RustCareApp {
                     } else {
                         0
                     };
-                    let startup_penalty = ((enabled_startup * 4) as u8).min(25);
-                    let threat_penalty = ((threats_found * 20) as u8).min(40);
+                    let startup_penalty = ((enabled_startup * 4) as u8).min(20);
+                    let threat_penalty = ((threats_found * 20) as u8).min(35);
+                    let reg_penalty = ((reg_count / 25) as u8).min(10);
+                    let sc_penalty = ((sc_count / 5) as u8).min(5);
                     let ram_penalty = if ram_free_pct < 15.0 { 10 } else { 0 };
-                    let score = 100u8.saturating_sub(junk_penalty + startup_penalty + threat_penalty + ram_penalty);
+                    let score = 100u8.saturating_sub(
+                        junk_penalty + startup_penalty + threat_penalty + reg_penalty + sc_penalty + ram_penalty,
+                    );
 
                     self.care_view.is_scanning = false;
                     self.care_view.scan_completed = true;
@@ -181,12 +197,20 @@ impl RustCareApp {
                     self.care_view.last_scan_result = Some(scan_result);
                     self.care_view.last_shield_result = Some(shield_result);
                     self.care_view.last_startup_entries = startup_entries;
+                    self.care_view.broken_shortcuts = broken_shortcuts;
+                    self.care_view.registry_issues = registry_issues;
+                    self.care_view.privacy_checks = privacy_checks;
+                    self.care_view.protection_status = Some(protection_status);
+                    self.care_view.outdated_apps_count = outdated_apps_count;
                     self.care_view.health_score = score;
                     self.care_view.last_scan_time = Some(std::time::Instant::now());
                     self.care_view.progress = 1.0;
                     self.toasts.info(
                         "Diagnóstico completado",
-                        format!("{}% optimizado · {} archivos · {} amenazas", score, files_found, threats_found),
+                        format!(
+                            "{}% optimizado · {} archivos · {} registro · {} accesos",
+                            score, files_found, reg_count, sc_count
+                        ),
                     );
                 }
                 AppEvent::CareCleanFinished {
@@ -717,39 +741,84 @@ impl eframe::App for RustCareApp {
                             &mut self.toasts,
                             move |_options| {
                                 thread::spawn(move || {
-                                    let _ = tx.send(AppEvent::CareScanProgress(0.15, "1/4 · Auditando temporales, cachés y logs...".into()));
+                                    let _ = tx.send(AppEvent::CareScanProgress(0.15, "1/4 · Auditando temporales, winapp2.ini y accesos directos...".into()));
                                     let prefs = ConfigManager::load();
-                                    let mut cleaner_cfg = RulesEngine::load_cleaner_rules().unwrap();
+                                    let mut cleaner_cfg = RulesEngine::load_cleaner_rules_with_winapp2(None)
+                                        .unwrap_or_else(|_| RulesEngine::load_cleaner_rules().unwrap());
                                     cleaner_cfg.apply_preferences(&prefs);
                                     let scan_res = backend.scan_junk(&cleaner_cfg);
+                                    let broken_shortcuts = if backend.is_sandbox() {
+                                        Vec::new()
+                                    } else {
+                                        rustcare_core::shortcuts::ShortcutCleaner::scan_broken_shortcuts()
+                                    };
 
-                                    let _ = tx.send(AppEvent::CareScanProgress(0.45, "2/4 · Analizando programas de inicio y procesos...".into()));
+                                    let _ = tx.send(AppEvent::CareScanProgress(0.45, "2/4 · Analizando inicio, registro MRU y optimizaciones...".into()));
                                     let startup_entries = backend.list_startup_entries();
+                                    let registry_issues = if backend.is_sandbox() {
+                                        Vec::new()
+                                    } else {
+                                        rustcare_core::RegistryScanner::scan_safe_issues()
+                                    };
+                                    let privacy_checks = RulesEngine::load_privacy_rules()
+                                        .map(|cfg| rustcare_core::PrivacyEngine::check_all(&cfg))
+                                        .unwrap_or_default();
 
-                                    let _ = tx.send(AppEvent::CareScanProgress(0.74, "3/4 · Escaneando memoria y claves IFEO / AppInit_DLLs...".into()));
+                                    let _ = tx.send(AppEvent::CareScanProgress(0.74, "3/4 · Escaneando memoria, Defender, Firewall e IFEO...".into()));
                                     let shield_res = ShieldEngine::scan_all();
+                                    let protection_status = rustcare_core::RegistryScanner::check_defender_and_firewall();
 
-                                    let _ = tx.send(AppEvent::CareScanProgress(0.94, "4/4 · Midiendo memoria RAM y calculando salud...".into()));
+                                    let _ = tx.send(AppEvent::CareScanProgress(0.94, "4/4 · Midiendo RAM, actualizaciones y calculando salud...".into()));
                                     let metrics = backend.get_metrics();
                                     let ram_free_pct = (100.0 - metrics.memory_usage_percent).clamp(0.0, 100.0);
-                                    thread::sleep(Duration::from_millis(120));
+                                    let outdated_apps_count = if !backend.is_sandbox() && rustcare_core::updater::UpdaterEngine::is_winget_available() {
+                                        rustcare_core::updater::UpdaterEngine::check_updates()
+                                            .map(|v| v.len())
+                                            .unwrap_or(0)
+                                    } else {
+                                        0
+                                    };
+                                    thread::sleep(Duration::from_millis(100));
 
                                     let _ = tx.send(AppEvent::CareScanFinished {
                                         scan_result: scan_res,
                                         shield_result: shield_res,
                                         startup_entries,
                                         ram_free_pct,
+                                        broken_shortcuts,
+                                        registry_issues,
+                                        privacy_checks,
+                                        protection_status,
+                                        outdated_apps_count,
                                     });
                                 });
                             },
                             move || {
                                 thread::spawn(move || {
                                     let prefs = ConfigManager::load();
-                                    let mut cleaner_cfg = RulesEngine::load_cleaner_rules().unwrap();
+                                    let mut cleaner_cfg = RulesEngine::load_cleaner_rules_with_winapp2(None)
+                                        .unwrap_or_else(|_| RulesEngine::load_cleaner_rules().unwrap());
                                     cleaner_cfg.apply_preferences(&prefs);
                                     let scan_res = clean_backend.scan_junk(&cleaner_cfg);
                                     let clean_res = clean_backend.clean_junk(&scan_res);
                                     let _ = clean_backend.clean_ram();
+
+                                    if !clean_backend.is_sandbox() {
+                                        for sc in rustcare_core::shortcuts::ShortcutCleaner::scan_broken_shortcuts() {
+                                            let _ = rustcare_core::shortcuts::ShortcutCleaner::remove_broken_shortcut(&sc);
+                                        }
+                                        let reg_issues = rustcare_core::RegistryScanner::scan_safe_issues();
+                                        let _ = rustcare_core::RegistryScanner::clean_issues_with_backup(&reg_issues, false);
+                                    }
+
+                                    let _ = rustcare_core::SessionLogManager::record_session(rustcare_core::CleanSessionRecord {
+                                        timestamp_utc: rustcare_core::SessionLogManager::current_timestamp_utc(),
+                                        mode: if clean_backend.is_sandbox() { "1-Clic (Sandbox)".into() } else { "1-Clic".into() },
+                                        items_deleted: clean_res.total_files_deleted,
+                                        bytes_freed: clean_res.total_bytes_freed,
+                                        failed_count: clean_res.total_failures,
+                                        targets_summary: clean_res.target_results.iter().map(|t| t.target_id.clone()).collect(),
+                                    });
 
                                     let _ = clean_tx.send(AppEvent::CareCleanFinished {
                                         bytes_freed: clean_res.total_bytes_freed,

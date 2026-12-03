@@ -21,6 +21,7 @@ pub mod monitor;
 pub mod network_booster;
 pub mod power_plan;
 pub mod privacy;
+pub mod registry_scanner;
 pub mod rescue;
 pub mod rules;
 pub mod scheduled_tasks;
@@ -56,6 +57,7 @@ pub use monitor::{DiskSnapshot, ProcessSnapshot, SystemMetricsSnapshot, SystemMo
 pub use network_booster::{NetworkBackupState, NetworkBooster, NetworkOptimizationResult};
 pub use power_plan::{PowerPlanOptimizer, PowerSchemeInfo};
 pub use privacy::{PrivacyCheckResult, PrivacyEngine, SettingStatus};
+pub use registry_scanner::{RegistryIssue, RegistryScanner, SystemProtectionStatus};
 pub use rescue::{BackupEntry, RescueCenter, RestorePointInfo};
 pub use rules::{RulesEngine, Winapp2Parser, Winapp2RegKey};
 pub use scheduled_tasks::{ScheduledTaskItem, ScheduledTaskManager};
