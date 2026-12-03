@@ -71,3 +71,39 @@ key = "CortanaConsent"
 value_type = "DWORD"
 recommended_value = 0
 default_windows_value = 1
+
+[[settings]]
+id = "faster_hung_app_timeout"
+category = "Interfaz de Windows"
+name = "Terminar más rápido aplicaciones congeladas (HungAppTimeout)"
+description = "Reduce el tiempo de espera antes de considerar que una aplicación no responde (20000 ms -> 5000 ms)."
+hive = "HKCU"
+path = "Control Panel\\Desktop"
+key = "HungAppTimeout"
+value_type = "SZ"
+recommended_value = 5000
+default_windows_value = 20000
+
+[[settings]]
+id = "faster_wait_to_kill_app"
+category = "Interfaz de Windows"
+name = "Acelerar cierre de aplicaciones al apagar (WaitToKillAppTimeout)"
+description = "Reduce la espera de cierre de procesos en segundo plano al apagar Windows (20000 ms -> 5000 ms)."
+hive = "HKCU"
+path = "Control Panel\\Desktop"
+key = "WaitToKillAppTimeout"
+value_type = "SZ"
+recommended_value = 5000
+default_windows_value = 20000
+
+[[settings]]
+id = "faster_menu_show_delay"
+category = "Interfaz de Windows"
+name = "Acelerar apertura de menús de Windows (MenuShowDelay)"
+description = "Reduce el retardo de apertura de submenús de interfaz (400 ms -> 100 ms)."
+hive = "HKCU"
+path = "Control Panel\\Desktop"
+key = "MenuShowDelay"
+value_type = "SZ"
+recommended_value = 100
+default_windows_value = 400

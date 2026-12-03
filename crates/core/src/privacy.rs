@@ -85,10 +85,18 @@ impl PrivacyEngine {
                     };
 
                     let root = hive.to_regkey();
-                    let current_val: Option<u32> = root
-                        .open_subkey(&setting.path)
-                        .and_then(|key| key.get_value(&setting.key))
-                        .ok();
+                    let is_sz = setting.value_type.eq_ignore_ascii_case("SZ")
+                        || setting.value_type.eq_ignore_ascii_case("STRING");
+                    let current_val: Option<u32> = if is_sz {
+                        root.open_subkey(&setting.path)
+                            .and_then(|key| key.get_value::<String, _>(&setting.key))
+                            .ok()
+                            .and_then(|s| s.trim().parse::<u32>().ok())
+                    } else {
+                        root.open_subkey(&setting.path)
+                            .and_then(|key| key.get_value(&setting.key))
+                            .ok()
+                    };
 
                     let status = match current_val {
                         Some(v) if v == setting.recommended_value => SettingStatus::Optimal,
@@ -152,10 +160,18 @@ impl PrivacyEngine {
                     None => continue,
                 };
                 let root = hive.to_regkey();
-                let current_val: Option<u32> = root
-                    .open_subkey(&setting.path)
-                    .and_then(|key| key.get_value(&setting.key))
-                    .ok();
+                let is_sz = setting.value_type.eq_ignore_ascii_case("SZ")
+                    || setting.value_type.eq_ignore_ascii_case("STRING");
+                let current_val: Option<u32> = if is_sz {
+                    root.open_subkey(&setting.path)
+                        .and_then(|key| key.get_value::<String, _>(&setting.key))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                } else {
+                    root.open_subkey(&setting.path)
+                        .and_then(|key| key.get_value(&setting.key))
+                        .ok()
+                };
 
                 let hive_prefix = if setting.hive.to_uppercase() == "HKLM" {
                     "HKEY_LOCAL_MACHINE"
@@ -165,7 +181,11 @@ impl PrivacyEngine {
 
                 reg_content.push_str(&format!("[{}\\{}]\r\n", hive_prefix, setting.path));
                 if let Some(val) = current_val {
-                    reg_content.push_str(&format!("\"{}\"=dword:{:08x}\r\n\r\n", setting.key, val));
+                    if is_sz {
+                        reg_content.push_str(&format!("\"{}\"=\"{}\"\r\n\r\n", setting.key, val));
+                    } else {
+                        reg_content.push_str(&format!("\"{}\"=dword:{:08x}\r\n\r\n", setting.key, val));
+                    }
                 } else {
                     reg_content.push_str(&format!("\"{}\"=-\r\n\r\n", setting.key));
                 }
@@ -192,7 +212,13 @@ impl PrivacyEngine {
                 .ok_or_else(|| anyhow::anyhow!("Colmena de registro no válida"))?;
             let root = hive.to_regkey();
             let (key, _) = root.create_subkey(&setting.path)?;
-            key.set_value(&setting.key, &setting.recommended_value)?;
+            if setting.value_type.eq_ignore_ascii_case("SZ")
+                || setting.value_type.eq_ignore_ascii_case("STRING")
+            {
+                key.set_value(&setting.key, &setting.recommended_value.to_string())?;
+            } else {
+                key.set_value(&setting.key, &setting.recommended_value)?;
+            }
             Ok(())
         }
 

@@ -450,3 +450,133 @@ requires_admin = false
 safety_level = "recommended"
 why_it_exists = "Descargas de paquetes de compilación de proyectos C# y .NET."
 safe_to_delete_reason = "Seguro. Visual Studio o dotnet restore los descargará si se reconstruye el proyecto."
+
+[[groups]]
+id = "windows_deep_junk"
+name = "Residuos Profundos de Windows y Apps UWP"
+description = "Cachés de miniaturas de Explorer, INetCache, instaladores de drivers y apps modernas de Windows"
+
+[[groups.targets]]
+id = "win_inet_cache"
+name = "Windows - Archivos Temporales de Internet (INetCache)"
+path = "%LOCALAPPDATA%\\Microsoft\\Windows\\INetCache"
+recursive = true
+patterns = ["*"]
+description = "Caché temporal de peticiones HTTP/WinINet y componentes legacy de IE."
+requires_admin = false
+safety_level = "safe"
+why_it_exists = "Windows y apps de escritorio almacenan recursos web temporales en INetCache."
+safe_to_delete_reason = "100% seguro. Las aplicaciones vuelven a descargar los recursos si los necesitan."
+
+[[groups.targets]]
+id = "explorer_thumbcache"
+name = "Explorer - Caché de Miniaturas (ThumbCache)"
+path = "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer"
+recursive = false
+patterns = ["thumbcache_*.db"]
+description = "Bases de datos de vistas previas de imágenes y vídeos del Explorador de Windows."
+requires_admin = false
+safety_level = "recommended"
+why_it_exists = "Acelera la vista en miniatura de carpetas con muchas imágenes."
+safe_to_delete_reason = "Seguro. Windows regenera automáticamente las miniaturas al abrir tus carpetas."
+
+[[groups.targets]]
+id = "win_driver_temp"
+name = "Windows - Paquetes Temporales de Controladores"
+path = "%SystemRoot%\\System32\\DriverStore\\Temp"
+recursive = true
+patterns = ["*"]
+description = "Archivos temporales residuales tras la instalación de drivers."
+requires_admin = true
+safety_level = "safe"
+why_it_exists = "Copias provisionales creadas durante la descompresión de paquetes de drivers."
+safe_to_delete_reason = "100% seguro. Los drivers ya instalados residen en FileRepository."
+
+[[groups.targets]]
+id = "uwp_photos_cache"
+name = "Aplicaciones - Microsoft Photos (Caché)"
+path = "%LOCALAPPDATA%\\Packages\\Microsoft.Windows.Photos_8wekyb3d8bbwe\\LocalCache"
+recursive = true
+patterns = ["*"]
+description = "Archivos temporales en caché de la app Fotos de Windows."
+requires_admin = false
+safety_level = "safe"
+why_it_exists = "Caché de renderizado e indexado temporal de Microsoft Photos."
+safe_to_delete_reason = "100% seguro. No borra ninguna de tus fotos ni álbumes."
+
+[[groups.targets]]
+id = "uwp_snipping_cache"
+name = "Aplicaciones - Snipping Tool (Caché)"
+path = "%LOCALAPPDATA%\\Packages\\Microsoft.ScreenSketch_8wekyb3d8bbwe\\LocalCache"
+recursive = true
+patterns = ["*"]
+description = "Caché temporal de la Herramienta Recortes."
+requires_admin = false
+safety_level = "safe"
+why_it_exists = "Archivos provisionales de sesión de Snipping Tool."
+safe_to_delete_reason = "100% seguro. No afecta a tus capturas guardadas."
+
+[[groups]]
+id = "privacy_traces_extended"
+name = "Rastros de Privacidad, Métricas y Recientes"
+description = "Historial de documentos recientes, caché de certificados, métricas de Chrome/Edge y clientes de correo"
+
+[[groups.targets]]
+id = "win_recent_docs"
+name = "Windows - Documentos Recientes (MRU)"
+path = "%APPDATA%\\Microsoft\\Windows\\Recent"
+recursive = true
+patterns = ["*.lnk"]
+description = "Accesos directos del historial de archivos y carpetas abiertos recientemente."
+requires_admin = false
+safety_level = "recommended"
+why_it_exists = "Windows registra los últimos documentos abiertos para mostrarlos en Acceso Rápido."
+safe_to_delete_reason = "Seguro. Limpia el rastro de actividad sin borrar tus documentos reales."
+
+[[groups.targets]]
+id = "win_cryptnet_cache"
+name = "Windows - Cached Certification Files"
+path = "%USERPROFILE%\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"
+recursive = true
+patterns = ["*"]
+description = "Caché de descarga de listas de revocación y certificados CRL."
+requires_admin = false
+safety_level = "safe"
+why_it_exists = "Windows almacena respuestas OCSP/CRL de certificados verificados anteriormente."
+safe_to_delete_reason = "100% seguro. Windows vuelve a consultar los certificados vigentes cuando es necesario."
+
+[[groups.targets]]
+id = "chrome_metrics"
+name = "Google Chrome - Archivos Temporales de Métrica"
+path = "%LOCALAPPDATA%\\Google\\Chrome\\User Data"
+recursive = true
+patterns = ["BrowserMetrics*", "*.pma"]
+description = "Archivos temporales de telemetría y métricas internas de Chrome."
+requires_admin = false
+safety_level = "safe"
+why_it_exists = "Chrome genera archivos .pma para registrar métricas de rendimiento en cada sesión."
+safe_to_delete_reason = "100% seguro. No afecta a contraseñas, marcadores ni pestañas."
+
+[[groups.targets]]
+id = "edge_metrics"
+name = "Microsoft Edge - Archivos Temporales de Métrica"
+path = "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data"
+recursive = true
+patterns = ["BrowserMetrics*", "*.pma"]
+description = "Archivos temporales de telemetría y métricas internas de Edge."
+requires_admin = false
+safety_level = "safe"
+why_it_exists = "Edge genera archivos temporales de diagnóstico durante la navegación."
+safe_to_delete_reason = "100% seguro. No modifica tu perfil ni tus favoritos."
+
+[[groups.targets]]
+id = "opera_cache"
+name = "Opera - Caché de Navegación"
+path = "%LOCALAPPDATA%\\Opera Software\\Opera Stable\\Cache"
+recursive = true
+patterns = ["*"]
+description = "Caché temporal de páginas e imágenes del navegador Opera."
+requires_admin = false
+safety_level = "safe"
+why_it_exists = "Acelera la recarga de sitios web visitados en Opera."
+safe_to_delete_reason = "100% seguro. No borra contraseñas ni marcadores."
