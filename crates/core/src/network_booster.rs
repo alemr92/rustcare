@@ -159,11 +159,66 @@ impl NetworkBooster {
             Ok(true)
         }
     }
+
+    /// Aplica un preset de DNS seguro en todas las interfaces activas (o restaura DHCP automático)
+    pub fn apply_dns_preset(preset: DnsPreset, dry_run: bool) -> anyhow::Result<String> {
+        let label = match preset {
+            DnsPreset::Cloudflare => "Cloudflare (1.1.1.1 / 1.0.0.1)",
+            DnsPreset::Quad9 => "Quad9 Seguridad (9.9.9.9 / 149.112.112.112)",
+            DnsPreset::Google => "Google DNS (8.8.8.8 / 8.8.4.4)",
+            DnsPreset::Dhcp => "Automático (DHCP)",
+        };
+        if dry_run {
+            return Ok(format!("DNS simulado: {}", label));
+        }
+
+        #[cfg(windows)]
+        {
+            if !crate::security::is_elevated() {
+                anyhow::bail!("Cambiar el DNS de red requiere ejecutar RustCare como Administrador.");
+            }
+            let ps = match preset {
+                DnsPreset::Dhcp => {
+                    "Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ResetServerAddresses }".to_string()
+                }
+                DnsPreset::Cloudflare => {
+                    "Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses ('1.1.1.1','1.0.0.1') }".to_string()
+                }
+                DnsPreset::Quad9 => {
+                    "Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses ('9.9.9.9','149.112.112.112') }".to_string()
+                }
+                DnsPreset::Google => {
+                    "Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses ('8.8.8.8','8.8.4.4') }".to_string()
+                }
+            };
+            let out = Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+                .output()?;
+            if !out.status.success() {
+                anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+            }
+        }
+        Ok(format!("DNS aplicado en adaptadores activos: {}", label))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DnsPreset {
+    Cloudflare,
+    Quad9,
+    Google,
+    Dhcp,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_dns_preset_dry_run() {
+        let msg = NetworkBooster::apply_dns_preset(DnsPreset::Cloudflare, true).unwrap();
+        assert!(msg.contains("1.1.1.1"));
+    }
 
     #[test]
     fn test_backup_network_state() {

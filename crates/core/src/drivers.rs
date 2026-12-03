@@ -24,6 +24,12 @@ pub struct DeviceDriverInfo {
     pub hardware_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutdatedDriverInfo {
+    pub title: String,
+    pub driver_class: String,
+}
+
 pub struct DriverManager;
 
 impl DriverManager {
@@ -196,6 +202,40 @@ impl DriverManager {
                 drivers_backed_up: drivers.len(),
                 is_full_inf_export: false,
             })
+        }
+    }
+
+    /// Consulta Windows Update Agent (WUA COM) para detectar controladores pendientes de actualización.
+    pub fn check_outdated_drivers() -> Vec<OutdatedDriverInfo> {
+        #[cfg(windows)]
+        {
+            let ps = r#"$s = New-Object -ComObject Microsoft.Update.Session; $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and Type='Driver'"); foreach($u in $r.Updates){ Write-Output ($u.Title + '|' + $u.DriverClass) }"#;
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+                .output();
+            if let Ok(o) = out {
+                if o.status.success() {
+                    return String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .filter_map(|line| {
+                            let (t, c) = line.split_once('|')?;
+                            let title = t.trim();
+                            if title.is_empty() {
+                                return None;
+                            }
+                            Some(OutdatedDriverInfo {
+                                title: title.to_string(),
+                                driver_class: c.trim().to_string(),
+                            })
+                        })
+                        .collect();
+                }
+            }
+            Vec::new()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
         }
     }
 }

@@ -16,6 +16,15 @@ pub struct DiskHealthCheck {
     pub status_text: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmartDiskInfo {
+    pub friendly_name: String,
+    pub media_type: String,
+    pub health_status: String,
+    pub temperature_c: Option<i32>,
+    pub wear_percent: Option<u32>,
+}
+
 pub struct DiskOptimizer;
 
 impl DiskOptimizer {
@@ -111,11 +120,52 @@ impl DiskOptimizer {
             }
         }
     }
+
+    /// Consulta métricas S.M.A.R.T. y estado físico de discos vía PowerShell Storage API
+    pub fn query_smart_health() -> Vec<SmartDiskInfo> {
+        #[cfg(windows)]
+        {
+            let ps = r#"Get-PhysicalDisk | ForEach-Object { $c = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; Write-Output ($_.FriendlyName + '|' + $_.MediaType + '|' + $_.HealthStatus + '|' + ($c.Temperature) + '|' + ($c.Wear)) }"#;
+            if let Ok(out) = Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+                .output()
+            {
+                if out.status.success() {
+                    return String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .filter_map(|line| {
+                            let parts: Vec<&str> = line.split('|').collect();
+                            if parts.len() < 3 || parts[0].trim().is_empty() {
+                                return None;
+                            }
+                            Some(SmartDiskInfo {
+                                friendly_name: parts[0].trim().to_string(),
+                                media_type: parts[1].trim().to_string(),
+                                health_status: parts[2].trim().to_string(),
+                                temperature_c: parts.get(3).and_then(|s| s.trim().parse::<i32>().ok()),
+                                wear_percent: parts.get(4).and_then(|s| s.trim().parse::<u32>().ok()),
+                            })
+                        })
+                        .collect();
+                }
+            }
+            Vec::new()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_smart_query_runs() {
+        let _ = DiskOptimizer::query_smart_health();
+    }
 
     #[test]
     fn test_disk_health_check() {

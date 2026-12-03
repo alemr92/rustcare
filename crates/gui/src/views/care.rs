@@ -27,6 +27,7 @@ pub enum CareDetailDrawer {
     Problems,
     Health,
     Rescue,
+    Summary,
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +73,8 @@ pub struct CareView {
     pub privacy_checks: Vec<PrivacyCheckResult>,
     pub protection_status: Option<SystemProtectionStatus>,
     pub outdated_apps_count: usize,
+    pub outdated_drivers_count: usize,
+    pub selected_summary_cat: usize,
     pub detail_drawer: Option<CareDetailDrawer>,
     pub last_scan_time: Option<Instant>,
     pub auto_care_enabled: bool,
@@ -100,6 +103,8 @@ impl Default for CareView {
             privacy_checks: Vec::new(),
             protection_status: None,
             outdated_apps_count: 0,
+            outdated_drivers_count: 0,
+            selected_summary_cat: 0,
             detail_drawer: None,
             last_scan_time: None,
             auto_care_enabled: AutomationEngine::is_autostart_enabled(),
@@ -445,6 +450,9 @@ impl CareView {
                     if widgets::neon_button(ui, "Centro de Rescate", Some(155.0)).clicked() {
                         self.detail_drawer = Some(CareDetailDrawer::Rescue);
                     }
+                    if widgets::ghost_button(ui, "Sumario Lateral (12)", Some(155.0)).clicked() {
+                        self.detail_drawer = Some(CareDetailDrawer::Summary);
+                    }
                 });
             });
 
@@ -623,10 +631,56 @@ impl CareView {
 
                             RustCareTheme::card_frame().show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.label(RichText::new("Resumen estilo Advanced SystemCare").strong().color(RustCareTheme::TEXT_PRIMARY));
-                                ui.label(RichText::new(format!("• Accesos directos inválidos: {}", shortcuts_cnt)).color(RustCareTheme::TEXT_PRIMARY));
-                                ui.label(RichText::new(format!("• Entradas de registro (MRU / Huérfanas): {}", reg_cnt)).color(RustCareTheme::TEXT_PRIMARY));
-                                ui.label(RichText::new(format!("• Programas desactualizados (WinGet): {}", self.outdated_apps_count)).color(RustCareTheme::TEXT_PRIMARY));
+                                ui.label(RichText::new("Sumario Completo (12 Categorías ASC)").strong().color(RustCareTheme::TEXT_PRIMARY));
+                                ui.add_space(4.0);
+                                let priv_opt_cnt = self
+                                    .privacy_checks
+                                    .iter()
+                                    .filter(|c| matches!(c.status, SettingStatus::NeedsOptimization))
+                                    .count();
+                                let priv_traces = self
+                                    .last_scan_result
+                                    .as_ref()
+                                    .map(|s| {
+                                        s.targets
+                                            .iter()
+                                            .filter(|t| t.group_id.contains("privacy") || t.group_id.contains("browser"))
+                                            .map(|t| t.file_count)
+                                            .sum::<usize>()
+                                    })
+                                    .unwrap_or(0);
+                                let junk_files = self.total_items_found.saturating_sub(priv_traces);
+                                let av_ok = prot_opt.as_ref().map(|p| p.antivirus_enabled).unwrap_or(true);
+                                let fw_ok = prot_opt.as_ref().map(|p| p.firewall_enabled).unwrap_or(true);
+
+                                let rows = [
+                                    ("1. Rastros de privacidad", format!("{} ítems", priv_traces), priv_traces == 0),
+                                    ("2. Archivos basura", format!("{} ítems", junk_files), junk_files == 0),
+                                    ("3. Accesos directos inválidos", format!("{} rotos", shortcuts_cnt), shortcuts_cnt == 0),
+                                    ("4. Entradas de registro", format!("{} hallazgos", reg_cnt), reg_cnt == 0),
+                                    ("5. Optimizaciones del sistema", format!("{} pendientes", priv_opt_cnt), priv_opt_cnt == 0),
+                                    ("6. Mejoras de Internet", "TCP/MTU listo".to_string(), true),
+                                    ("7. Optimizaciones de disco", "TRIM SSD disponible".to_string(), true),
+                                    ("8. Protección Antivirus", if av_ok { "Activo".into() } else { "Inactivo".into() }, av_ok),
+                                    ("9. Firewall de Windows", if fw_ok { "Activo".into() } else { "Inactivo".into() }, fw_ok),
+                                    ("10. Controladores desactualizados", format!("{} pendientes", self.outdated_drivers_count), self.outdated_drivers_count == 0),
+                                    ("11. Programas desactualizados", format!("{} pendientes", self.outdated_apps_count), self.outdated_apps_count == 0),
+                                    ("12. Amenazas de Spyware", format!("{} alertas", self.threats_found), self.threats_found == 0),
+                                ];
+
+                                for (label, val, ok) in rows {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(label).size(11.5).color(RustCareTheme::TEXT_PRIMARY));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(val)
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(if ok { RustCareTheme::ACCENT_EMERALD } else { RustCareTheme::ACCENT_AMBER }),
+                                            );
+                                        });
+                                    });
+                                }
                             });
                             ui.add_space(8.0);
 
@@ -746,6 +800,214 @@ impl CareView {
                             }
                         },
                     );
+                }
+                CareDetailDrawer::Summary => {
+                    let priv_traces: usize = self
+                        .last_scan_result
+                        .as_ref()
+                        .map(|s| {
+                            s.targets
+                                .iter()
+                                .filter(|t| t.group_id.contains("privacy") || t.group_id.contains("browser"))
+                                .map(|t| t.file_count)
+                                .sum()
+                        })
+                        .unwrap_or(0);
+                    let junk_files = self.total_items_found.saturating_sub(priv_traces);
+                    let sc_cnt = self.broken_shortcuts.len();
+                    let reg_cnt = self.registry_issues.len();
+                    let opt_cnt = self
+                        .privacy_checks
+                        .iter()
+                        .filter(|c| matches!(c.status, SettingStatus::NeedsOptimization))
+                        .count();
+                    let av_ok = self.protection_status.as_ref().map(|p| p.antivirus_enabled).unwrap_or(true);
+                    let fw_ok = self.protection_status.as_ref().map(|p| p.firewall_enabled).unwrap_or(true);
+
+                    let cats = [
+                        ("Rastros de privacidad", priv_traces, priv_traces == 0),
+                        ("Archivos basura", junk_files, junk_files == 0),
+                        ("Accesos directos inválidos", sc_cnt, sc_cnt == 0),
+                        ("Entradas de registro", reg_cnt, reg_cnt == 0),
+                        ("Optimizaciones del sistema", opt_cnt, opt_cnt == 0),
+                        ("Mejoras de Internet", 0, true),
+                        ("Optimizaciones de disco", 0, true),
+                        ("Protección Antivirus", usize::from(!av_ok), av_ok),
+                        ("Firewall", usize::from(!fw_ok), fw_ok),
+                        ("Controladores desactualizados", self.outdated_drivers_count, self.outdated_drivers_count == 0),
+                        ("Programas desactualizados", self.outdated_apps_count, self.outdated_apps_count == 0),
+                        ("Amenazas de Spyware", self.threats_found, self.threats_found == 0),
+                    ];
+
+                    let mut sel_cat = self.selected_summary_cat;
+                    let scan_res_clone = self.last_scan_result.clone();
+                    let shortcuts_clone = self.broken_shortcuts.clone();
+                    let reg_clone = self.registry_issues.clone();
+                    let priv_clone = self.privacy_checks.clone();
+                    let prot_clone = self.protection_status.clone();
+                    let shield_clone = self.last_shield_result.clone();
+                    let outdated_drv = self.outdated_drivers_count;
+                    let outdated_app = self.outdated_apps_count;
+
+                    widgets::slide_over_drawer(
+                        ui.ctx(),
+                        &mut is_open,
+                        "Sumario Detallado (Estilo Advanced SystemCare)",
+                        "Desglose lateral completo por categoría",
+                        RustCareTheme::ACCENT_CYAN,
+                        720.0,
+                        |ui| {
+                            ui.horizontal_top(|ui| {
+                                // Columna lateral izquierda (230px): Sumario de 12 categorías
+                                ui.vertical(|ui| {
+                                    ui.set_width(230.0);
+                                    for (idx, (name, count, ok)) in cats.iter().enumerate() {
+                                        let active = sel_cat == idx;
+                                        let badge = if *count > 0 {
+                                            format!("{}", count)
+                                        } else if *ok {
+                                            "OK".to_string()
+                                        } else {
+                                            "!".to_string()
+                                        };
+                                        let lbl = if active {
+                                            format!("> {} [{}]", name, badge)
+                                        } else {
+                                            format!("{} [{}]", name, badge)
+                                        };
+                                        if widgets::ghost_button(ui, &lbl, Some(225.0)).clicked() {
+                                            sel_cat = idx;
+                                        }
+                                        ui.add_space(3.0);
+                                    }
+                                });
+
+                                ui.separator();
+
+                                // Columna derecha: desglose detallado de la categoría seleccionada
+                                ui.vertical(|ui| {
+                                    ui.set_width(430.0);
+                                    let (cat_name, _, _) = cats[sel_cat.min(cats.len() - 1)];
+                                    ui.label(RichText::new(cat_name).size(15.0).strong().color(RustCareTheme::ACCENT_CYAN));
+                                    ui.add_space(8.0);
+
+                                    egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                                        match sel_cat {
+                                            0 | 1 => {
+                                                if let Some(scan) = &scan_res_clone {
+                                                    let is_priv = sel_cat == 0;
+                                                    let filtered: Vec<_> = scan
+                                                        .targets
+                                                        .iter()
+                                                        .filter(|t| {
+                                                            let m = t.group_id.contains("privacy") || t.group_id.contains("browser");
+                                                            if is_priv { m } else { !m }
+                                                        })
+                                                        .filter(|t| t.file_count > 0)
+                                                        .collect();
+                                                    if filtered.is_empty() {
+                                                        ui.label(RichText::new("Sin elementos pendientes en esta categoría.").color(RustCareTheme::ACCENT_EMERALD));
+                                                    } else {
+                                                        for t in filtered {
+                                                            RustCareTheme::card_frame().show(ui, |ui| {
+                                                                ui.set_width(ui.available_width());
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "{} ({} elementos, {})",
+                                                                        t.target_name,
+                                                                        t.file_count,
+                                                                        CleanerEngine::format_bytes(t.total_bytes)
+                                                                    ))
+                                                                    .size(12.0)
+                                                                    .color(RustCareTheme::TEXT_PRIMARY),
+                                                                );
+                                                            });
+                                                            ui.add_space(4.0);
+                                                        }
+                                                    }
+                                                } else {
+                                                    ui.label(RichText::new("Pulsa ANALIZAR para ver el desglose.").color(RustCareTheme::TEXT_MUTED));
+                                                }
+                                            }
+                                            2 => {
+                                                if shortcuts_clone.is_empty() {
+                                                    ui.label(RichText::new("No se detectaron accesos directos rotos.").color(RustCareTheme::ACCENT_EMERALD));
+                                                } else {
+                                                    for sc in &shortcuts_clone {
+                                                        RustCareTheme::card_frame().show(ui, |ui| {
+                                                            ui.set_width(ui.available_width());
+                                                            ui.label(RichText::new(sc.shortcut_path.to_string_lossy().as_ref()).size(11.5).color(RustCareTheme::TEXT_PRIMARY));
+                                                        });
+                                                        ui.add_space(4.0);
+                                                    }
+                                                }
+                                            }
+                                            3 => {
+                                                if reg_clone.is_empty() {
+                                                    ui.label(RichText::new("No se detectaron entradas de registro huérfanas o MRU.").color(RustCareTheme::ACCENT_EMERALD));
+                                                } else {
+                                                    for r in reg_clone.iter().take(40) {
+                                                        RustCareTheme::card_frame().show(ui, |ui| {
+                                                            ui.set_width(ui.available_width());
+                                                            ui.label(RichText::new(&r.category).size(11.0).strong().color(RustCareTheme::ACCENT_AMBER));
+                                                            ui.label(RichText::new(&r.detail).size(11.5).color(RustCareTheme::TEXT_PRIMARY));
+                                                        });
+                                                        ui.add_space(4.0);
+                                                    }
+                                                }
+                                            }
+                                            4 => {
+                                                let pending: Vec<_> = priv_clone
+                                                    .iter()
+                                                    .filter(|c| matches!(c.status, SettingStatus::NeedsOptimization))
+                                                    .collect();
+                                                if pending.is_empty() {
+                                                    ui.label(RichText::new("Todas las optimizaciones del sistema están aplicadas.").color(RustCareTheme::ACCENT_EMERALD));
+                                                } else {
+                                                    for p in pending {
+                                                        RustCareTheme::card_frame().show(ui, |ui| {
+                                                            ui.set_width(ui.available_width());
+                                                            ui.label(RichText::new(&p.setting.name).size(12.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+                                                            let cur = p.current_value.map(|v| v.to_string()).unwrap_or_else(|| "Predet.".into());
+                                                            ui.label(
+                                                                RichText::new(format!("Valor Actual: {}   |   Recomendación: {}", cur, p.setting.recommended_value))
+                                                                    .size(11.5)
+                                                                    .color(RustCareTheme::ACCENT_CYAN),
+                                                            );
+                                                        });
+                                                        ui.add_space(4.0);
+                                                    }
+                                                }
+                                            }
+                                            5 => {
+                                                ui.label(RichText::new("Pila TCP/IP y selector DNS disponibles desde Win Fix & DNS en Herramientas.").color(RustCareTheme::TEXT_PRIMARY));
+                                            }
+                                            6 => {
+                                                ui.label(RichText::new("TRIM SSD automático habilitado en 1-Clic y salud S.M.A.R.T. disponible en Herramientas.").color(RustCareTheme::TEXT_PRIMARY));
+                                            }
+                                            7 | 8 => {
+                                                if let Some(pr) = &prot_clone {
+                                                    ui.label(RichText::new(&pr.summary).size(13.0).color(RustCareTheme::TEXT_PRIMARY));
+                                                }
+                                            }
+                                            9 => {
+                                                ui.label(RichText::new(format!("Controladores pendientes en Windows Update: {}", outdated_drv)).color(RustCareTheme::TEXT_PRIMARY));
+                                            }
+                                            10 => {
+                                                ui.label(RichText::new(format!("Programas desactualizados (WinGet): {}", outdated_app)).color(RustCareTheme::TEXT_PRIMARY));
+                                            }
+                                            _ => {
+                                                if let Some(sh) = &shield_clone {
+                                                    ui.label(RichText::new(format!("Procesos: {} · Claves: {} · Amenazas: {}", sh.processes_scanned, sh.registry_keys_scanned, sh.threats.len())).color(RustCareTheme::TEXT_PRIMARY));
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                        },
+                    );
+                    self.selected_summary_cat = sel_cat;
                 }
             }
             if !is_open || nav_request.is_some() {

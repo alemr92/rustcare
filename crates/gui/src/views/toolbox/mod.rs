@@ -63,6 +63,9 @@ pub enum ToolboxTab {
     HardwareTroubleshooter,
     ScheduledTasks,
     SleepMode,
+    WinFix,
+    SmartHealth,
+    RegistryHives,
 }
 
 pub struct ToolboxView {
@@ -307,6 +310,9 @@ impl ToolboxView {
                     ToolboxTab::HardwareTroubleshooter => "Diagnóstico de Conflictos de Hardware",
                     ToolboxTab::ScheduledTasks => "Auditor de Tareas Programadas Huérfanas",
                     ToolboxTab::SleepMode => "Modo Reposo de Programas (Sleep Mode)",
+                    ToolboxTab::WinFix => "Win Fix · Reparador de Windows, DNS y Espacio Libre",
+                    ToolboxTab::SmartHealth => "Salud S.M.A.R.T. de Discos Físicos",
+                    ToolboxTab::RegistryHives => "Análisis de Colmenas del Registro",
                     ToolboxTab::Overview => "",
                 };
                 ui.label(RichText::new(title).strong().color(RustCareTheme::ACCENT_CYAN));
@@ -338,6 +344,9 @@ impl ToolboxView {
             ToolboxTab::HardwareTroubleshooter => self.render_hardware_troubleshooter(ui),
             ToolboxTab::ScheduledTasks => self.render_scheduled_tasks(ui),
             ToolboxTab::SleepMode => self.render_sleep_mode(ui, backend),
+            ToolboxTab::WinFix => self.render_win_fix(ui),
+            ToolboxTab::SmartHealth => self.render_smart_health(ui),
+            ToolboxTab::RegistryHives => self.render_registry_hives(ui),
         }
 
         // Slide-Over Drawer (estilo Vaul) para vista rápida sin perder el Bento Grid
@@ -873,12 +882,132 @@ impl ToolboxView {
                 ("Reparar Iconos", ToolboxTab::UiRepair),
                 ("Planes de Energía", ToolboxTab::PowerPlan),
                 ("TRIM SSD", ToolboxTab::DiskOptimizer),
+                ("Win Fix & DNS", ToolboxTab::WinFix),
+                ("Salud S.M.A.R.T.", ToolboxTab::SmartHealth),
+                ("Colmenas Registro", ToolboxTab::RegistryHives),
             ];
 
             for (name, tab) in extra_tools {
                 if ghost_button(ui, name, None).clicked() {
                     self.current_tab = tab;
                 }
+            }
+        });
+    }
+
+    fn render_win_fix(&mut self, ui: &mut Ui) {
+        RustCareTheme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Win Fix · Reparador de Windows").size(15.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+            ui.label(RichText::new("Repara archivos de sistema corruptos, Windows Update y asociaciones .exe / .lnk.").small().color(RustCareTheme::TEXT_MUTED));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if neon_button(ui, "Ejecutar SFC /scannow", Some(170.0)).clicked() {
+                    let r = rustcare_core::WinFixEngine::run_sfc_scan();
+                    self.network_msg = Some(r.message);
+                }
+                if ghost_button(ui, "DISM /RestoreHealth", Some(170.0)).clicked() {
+                    let r = rustcare_core::WinFixEngine::run_dism_restore_health();
+                    self.network_msg = Some(r.message);
+                }
+                if ghost_button(ui, "Reiniciar Windows Update", Some(185.0)).clicked() {
+                    let r = rustcare_core::WinFixEngine::reset_windows_update_services();
+                    self.network_msg = Some(r.message);
+                }
+                if ghost_button(ui, "Reparar .exe / .lnk", Some(155.0)).clicked() {
+                    let r = rustcare_core::WinFixEngine::repair_exe_lnk_associations(false);
+                    self.network_msg = Some(r.message);
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        RustCareTheme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Selector Rápido de DNS Seguros").size(15.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+            ui.label(RichText::new("Cambia el DNS de tus adaptadores activos para mejorar latencia y bloquear malware.").small().color(RustCareTheme::TEXT_MUTED));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                for (label, preset) in [
+                    ("Cloudflare (1.1.1.1)", rustcare_core::DnsPreset::Cloudflare),
+                    ("Quad9 Seguridad (9.9.9.9)", rustcare_core::DnsPreset::Quad9),
+                    ("Google (8.8.8.8)", rustcare_core::DnsPreset::Google),
+                    ("Automático (DHCP)", rustcare_core::DnsPreset::Dhcp),
+                ] {
+                    if ghost_button(ui, label, None).clicked() {
+                        match rustcare_core::NetworkBooster::apply_dns_preset(preset, false) {
+                            Ok(m) => self.network_msg = Some(m),
+                            Err(e) => self.network_msg = Some(format!("DNS: {}", e)),
+                        }
+                    }
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        RustCareTheme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Limpiador de Espacio Libre (Disk Wiper)").size(15.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+            ui.label(RichText::new("Sobrescribe el espacio libre de la unidad C:\\ con cipher /w para impedir recuperación de archivos borrados.").small().color(RustCareTheme::TEXT_MUTED));
+            ui.add_space(8.0);
+            if danger_button(ui, "Limpiar espacio libre C:\\ (cipher /w)", Some(260.0)).clicked() {
+                match rustcare_core::shredder::FileShredder::wipe_free_space("C", false) {
+                    Ok(m) => self.network_msg = Some(m),
+                    Err(e) => self.network_msg = Some(format!("Disk Wiper: {}", e)),
+                }
+            }
+        });
+
+        if let Some(msg) = &self.network_msg {
+            ui.add_space(8.0);
+            ui.label(RichText::new(msg).color(RustCareTheme::ACCENT_CYAN));
+        }
+    }
+
+    fn render_smart_health(&mut self, ui: &mut Ui) {
+        let disks = rustcare_core::DiskOptimizer::query_smart_health();
+        RustCareTheme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Salud S.M.A.R.T. de Discos Físicos").size(15.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+            ui.add_space(8.0);
+            if disks.is_empty() {
+                ui.label(RichText::new("No se pudieron leer sensores S.M.A.R.T. en esta sesión.").color(RustCareTheme::TEXT_MUTED));
+            } else {
+                for d in disks {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&d.friendly_name).strong().color(RustCareTheme::TEXT_PRIMARY));
+                        ui.label(RichText::new(format!("{} · {}", d.media_type, d.health_status)).color(RustCareTheme::ACCENT_CYAN));
+                        if let Some(t) = d.temperature_c {
+                            ui.label(RichText::new(format!("{} °C", t)).color(RustCareTheme::ACCENT_AMBER));
+                        }
+                        if let Some(w) = d.wear_percent {
+                            ui.label(RichText::new(format!("Desgaste: {}%", w)).color(RustCareTheme::TEXT_MUTED));
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    fn render_registry_hives(&mut self, ui: &mut Ui) {
+        let hives = rustcare_core::RegistryScanner::inspect_hives();
+        RustCareTheme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Colmenas del Registro de Windows").size(15.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+            ui.label(RichText::new("Tamaño actual de las colmenas principales del sistema (en SSD/NTFS Windows compacta automáticamente).").small().color(RustCareTheme::TEXT_MUTED));
+            ui.add_space(8.0);
+            for h in hives {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&h.name).strong().color(RustCareTheme::TEXT_PRIMARY));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(rustcare_core::cleaner::CleanerEngine::format_bytes(h.size_bytes))
+                                .color(RustCareTheme::ACCENT_CYAN),
+                        );
+                    });
+                });
             }
         });
     }

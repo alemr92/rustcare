@@ -42,6 +42,7 @@ pub enum AppEvent {
         privacy_checks: Vec<rustcare_core::PrivacyCheckResult>,
         protection_status: rustcare_core::SystemProtectionStatus,
         outdated_apps_count: usize,
+        outdated_drivers_count: usize,
     },
     CareCleanFinished {
         bytes_freed: u64,
@@ -73,6 +74,8 @@ pub struct RustCareApp {
     screenshot_frames: u32,
     screenshot_requested: bool,
     pub mini_mode: bool,
+    browser_was_running: bool,
+    last_browser_check: std::time::Instant,
 
     // Canales asíncronos para evitar congelamientos de UI
     sender: Sender<AppEvent>,
@@ -139,6 +142,8 @@ impl RustCareApp {
             screenshot_frames: 0,
             screenshot_requested: false,
             mini_mode: false,
+            browser_was_running: false,
+            last_browser_check: std::time::Instant::now(),
             sender,
             receiver,
         }
@@ -161,6 +166,7 @@ impl RustCareApp {
                     privacy_checks,
                     protection_status,
                     outdated_apps_count,
+                    outdated_drivers_count,
                 } => {
                     let bytes_found = scan_result.total_bytes;
                     let files_found = scan_result.total_files;
@@ -202,6 +208,7 @@ impl RustCareApp {
                     self.care_view.privacy_checks = privacy_checks;
                     self.care_view.protection_status = Some(protection_status);
                     self.care_view.outdated_apps_count = outdated_apps_count;
+                    self.care_view.outdated_drivers_count = outdated_drivers_count;
                     self.care_view.health_score = score;
                     self.care_view.last_scan_time = Some(std::time::Instant::now());
                     self.care_view.progress = 1.0;
@@ -288,6 +295,32 @@ impl RustCareApp {
 impl eframe::App for RustCareApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
+
+        // Auto-limpieza en segundo plano al cerrar navegadores (si está activada en Ajustes)
+        if self.settings_view.prefs.auto_clean_on_browser_close
+            && self.last_browser_check.elapsed() >= Duration::from_secs(8)
+        {
+            self.last_browser_check = std::time::Instant::now();
+            let running_now = self.monitor_view.last_snapshot.top_processes_cpu.iter().any(|p| {
+                let n = p.name.to_ascii_lowercase();
+                n.contains("chrome.exe") || n.contains("msedge.exe") || n.contains("firefox.exe")
+            });
+            if self.browser_was_running && !running_now {
+                let b = self.backend.clone();
+                let tx = self.sender.clone();
+                thread::spawn(move || {
+                    if let Ok(mut cfg) = RulesEngine::load_cleaner_rules() {
+                        cfg.groups.retain(|g| g.id.contains("browser") || g.id.contains("privacy"));
+                        let scan = b.scan_junk(&cfg);
+                        if scan.total_files > 0 {
+                            let clean = b.clean_junk(&scan);
+                            let _ = tx.send(AppEvent::CleanerCleanFinished(clean));
+                        }
+                    }
+                });
+            }
+            self.browser_was_running = running_now;
+        }
 
         // =====================================================================
         // 1. TOPBAR EXACTA (height: 48.0px, fondo #090C10, borde 1.0px #232D3F)
@@ -778,6 +811,11 @@ impl eframe::App for RustCareApp {
                                     } else {
                                         0
                                     };
+                                    let outdated_drivers_count = if !backend.is_sandbox() {
+                                        rustcare_core::DriverManager::check_outdated_drivers().len()
+                                    } else {
+                                        0
+                                    };
                                     thread::sleep(Duration::from_millis(100));
 
                                     let _ = tx.send(AppEvent::CareScanFinished {
@@ -790,6 +828,7 @@ impl eframe::App for RustCareApp {
                                         privacy_checks,
                                         protection_status,
                                         outdated_apps_count,
+                                        outdated_drivers_count,
                                     });
                                 });
                             },
@@ -809,6 +848,29 @@ impl eframe::App for RustCareApp {
                                         }
                                         let reg_issues = rustcare_core::RegistryScanner::scan_safe_issues();
                                         let _ = rustcare_core::RegistryScanner::clean_issues_with_backup(&reg_issues, false);
+
+                                        if let Ok(priv_cfg) = RulesEngine::load_privacy_rules() {
+                                            let checks = rustcare_core::PrivacyEngine::check_all(&priv_cfg);
+                                            let elevated = is_elevated();
+                                            let pending: Vec<_> = checks
+                                                .into_iter()
+                                                .filter(|c| matches!(c.status, rustcare_core::SettingStatus::NeedsOptimization))
+                                                .map(|c| c.setting)
+                                                .filter(|s| s.hive.eq_ignore_ascii_case("HKCU") || elevated)
+                                                .collect();
+                                            if !pending.is_empty() {
+                                                let _ = rustcare_core::PrivacyEngine::create_backup(&pending);
+                                                for s in &pending {
+                                                    let _ = rustcare_core::PrivacyEngine::apply_setting(s);
+                                                }
+                                            }
+                                        }
+
+                                        if is_elevated() {
+                                            let _ = rustcare_core::network_booster::NetworkBooster::backup_network_state();
+                                            let _ = rustcare_core::network_booster::NetworkBooster::apply_optimizations();
+                                            let _ = rustcare_core::disk_optimizer::DiskOptimizer::trim_drive("C");
+                                        }
                                     }
 
                                     let _ = rustcare_core::SessionLogManager::record_session(rustcare_core::CleanSessionRecord {

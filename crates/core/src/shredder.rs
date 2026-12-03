@@ -40,12 +40,47 @@ impl FileShredder {
         fs::remove_file(p)?;
         Ok(())
     }
+
+    /// Sobrescribe el espacio libre de una unidad (`cipher /w:<drive>:\`) estilo Disk Wiper de ASC
+    pub fn wipe_free_space(drive_letter: &str, dry_run: bool) -> anyhow::Result<String> {
+        let letter = drive_letter
+            .chars()
+            .next()
+            .filter(|c| c.is_ascii_alphabetic())
+            .unwrap_or('C')
+            .to_ascii_uppercase();
+        if dry_run {
+            return Ok(format!("Simulación de limpieza de espacio libre en {}:\\", letter));
+        }
+        #[cfg(windows)]
+        {
+            let target = format!("{}:\\", letter);
+            let out = std::process::Command::new("cipher")
+                .arg(format!("/w:{}", target))
+                .output()?;
+            if out.status.success() {
+                Ok(format!("Espacio libre de {} sobrescrito de forma segura.", target))
+            } else {
+                anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(format!("Wipe simulado en {}:", letter))
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn test_wipe_free_space_dry_run() {
+        let msg = FileShredder::wipe_free_space("C", true).unwrap();
+        assert!(msg.contains("C:\\"));
+    }
 
     #[test]
     fn test_file_shredder() {

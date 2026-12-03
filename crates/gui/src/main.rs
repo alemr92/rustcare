@@ -98,9 +98,16 @@ fn main() -> eframe::Result<()> {
         .and_then(|idx| args.get(idx + 1))
         .cloned();
 
+    let start_minimized = args.iter().any(|a| a == "--minimized");
+    let init_size = if start_minimized {
+        [400.0, 270.0]
+    } else {
+        [1150.0, 720.0]
+    };
+
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1150.0, 720.0])
+            .with_inner_size(init_size)
             .with_min_inner_size([380.0, 250.0])
             .with_decorations(false)
             .with_title("RustCare - Windows 10/11 Optimization Suite"),
@@ -116,6 +123,7 @@ fn main() -> eframe::Result<()> {
             let mut app = RustCareApp::new(cc, is_sandbox);
             app.current_section = initial_section;
             app.screenshot_path = screenshot_path;
+            app.mini_mode = start_minimized;
             Ok(Box::new(app))
         }),
     )

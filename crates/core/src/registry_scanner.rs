@@ -20,6 +20,13 @@ pub struct SystemProtectionStatus {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegistryHiveInfo {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
 pub struct RegistryScanner;
 
 impl RegistryScanner {
@@ -75,6 +82,45 @@ impl RegistryScanner {
                                 key_path: format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{}", sub_name),
                                 value_name: None,
                                 detail: format!("{} (carpeta inexistente: {})", disp, trimmed),
+                                safe_to_delete: true,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 4. App Paths en HKCU con ejecutable inexistente
+            if let Ok(app_paths) = hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\App Paths") {
+                for sub_name in app_paths.enum_keys().flatten() {
+                    if let Ok(sub) = app_paths.open_subkey(&sub_name) {
+                        let exe_path: String = sub.get_value("").unwrap_or_default();
+                        let trimmed = exe_path.trim().trim_matches('"');
+                        if !trimmed.is_empty() && !trimmed.contains('%') && !Path::new(trimmed).exists() {
+                            issues.push(RegistryIssue {
+                                category: "Rutas de Aplicación Rotas".into(),
+                                key_path: format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\{}", sub_name),
+                                value_name: None,
+                                detail: format!("{} -> {}", sub_name, trimmed),
+                                safe_to_delete: true,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 5. SharedDLLs en HKLM cuando hay permisos de Administrador
+            if crate::security::is_elevated() {
+                use winreg::enums::HKEY_LOCAL_MACHINE;
+                let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+                if let Ok(shared) = hklm.open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs") {
+                    for (dll_path, _) in shared.enum_values().flatten() {
+                        let trimmed = dll_path.trim();
+                        if trimmed.contains(":\\") && !Path::new(trimmed).exists() {
+                            issues.push(RegistryIssue {
+                                category: "DLLs Compartidas Huérfanas".into(),
+                                key_path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs".into(),
+                                value_name: Some(dll_path.clone()),
+                                detail: format!("DLL inexistente: {}", trimmed),
                                 safe_to_delete: true,
                             });
                         }
@@ -185,11 +231,46 @@ impl RegistryScanner {
             }
         }
     }
+
+    /// Audita el tamaño actual de las colmenas principales del Registro (NTUSER.DAT, SYSTEM, SOFTWARE)
+    pub fn inspect_hives() -> Vec<RegistryHiveInfo> {
+        let mut hives = Vec::new();
+        #[cfg(windows)]
+        {
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                let ntuser = PathBuf::from(profile).join("NTUSER.DAT");
+                if let Ok(meta) = std::fs::metadata(&ntuser) {
+                    hives.push(RegistryHiveInfo {
+                        name: "NTUSER.DAT (Perfil Usuario)".into(),
+                        path: ntuser.to_string_lossy().to_string(),
+                        size_bytes: meta.len(),
+                    });
+                }
+            }
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+            for (label, file) in [("SOFTWARE", "SOFTWARE"), ("SYSTEM", "SYSTEM"), ("SAM", "SAM")] {
+                let p = PathBuf::from(&sys_root).join("System32\\config").join(file);
+                if let Ok(meta) = std::fs::metadata(&p) {
+                    hives.push(RegistryHiveInfo {
+                        name: format!("{} (Sistema)", label),
+                        path: p.to_string_lossy().to_string(),
+                        size_bytes: meta.len(),
+                    });
+                }
+            }
+        }
+        hives
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_inspect_hives_runs() {
+        let _ = RegistryScanner::inspect_hives();
+    }
 
     #[test]
     fn test_registry_issue_clean_dry_run() {
