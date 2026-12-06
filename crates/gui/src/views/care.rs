@@ -74,7 +74,12 @@ pub struct CareView {
     pub protection_status: Option<SystemProtectionStatus>,
     pub outdated_apps_count: usize,
     pub outdated_drivers_count: usize,
+    pub outdated_apps: Vec<rustcare_core::WingetPackageUpdate>,
+    pub outdated_drivers: Vec<rustcare_core::OutdatedDriverInfo>,
     pub selected_summary_cat: usize,
+    pub category_enabled: [bool; 12],
+    pub live_stages: Vec<(String, String, bool)>,
+    pub active_stage_idx: usize,
     pub detail_drawer: Option<CareDetailDrawer>,
     pub last_scan_time: Option<Instant>,
     pub auto_care_enabled: bool,
@@ -104,7 +109,12 @@ impl Default for CareView {
             protection_status: None,
             outdated_apps_count: 0,
             outdated_drivers_count: 0,
+            outdated_apps: Vec::new(),
+            outdated_drivers: Vec::new(),
             selected_summary_cat: 0,
+            category_enabled: [true; 12],
+            live_stages: Self::default_stages("Pendiente"),
+            active_stage_idx: 0,
             detail_drawer: None,
             last_scan_time: None,
             auto_care_enabled: AutomationEngine::is_autostart_enabled(),
@@ -113,13 +123,33 @@ impl Default for CareView {
 }
 
 impl CareView {
+    pub fn default_stages(initial_badge: &str) -> Vec<(String, String, bool)> {
+        [
+            "1. Rastros de privacidad",
+            "2. Archivos basura",
+            "3. Accesos directos inválidos",
+            "4. Entradas de registro",
+            "5. Optimizaciones del sistema",
+            "6. Mejoras de Internet",
+            "7. Optimizaciones de disco",
+            "8. Protección Antivirus",
+            "9. Firewall de Windows",
+            "10. Controladores",
+            "11. Programas desactualizados",
+            "12. Amenazas de Spyware",
+        ]
+        .iter()
+        .map(|n| (n.to_string(), initial_badge.to_string(), false))
+        .collect()
+    }
+
     pub fn render(
         &mut self,
         ui: &mut Ui,
         backend: &Arc<dyn SystemBackend>,
         toasts: &mut ToastManager,
         on_start_scan: impl FnOnce(CareScanOptions),
-        on_start_clean: impl FnOnce(),
+        on_start_clean: impl FnOnce([bool; 12]),
     ) -> Option<NavSection> {
         let mut nav_request: Option<NavSection> = None;
         let mut start_scan_clicked = false;
@@ -245,51 +275,77 @@ impl CareView {
             }
 
             // =================================================================
-            // 2B. TIRA DE TRANSPARENCIA EN VIVO DURANTE EL ESCANEO
+            // 2B. DESGLOSE EN VIVO POR APARTADOS (ESTILO ASC: ANALIZANDO / REPARANDO)
             // =================================================================
             if self.is_scanning || self.is_cleaning {
                 ui.add_space(6.0);
                 RustCareTheme::card_frame().show(ui, |ui| {
-                    ui.set_max_width(680.0);
+                    ui.set_max_width(820.0);
                     ui.horizontal(|ui| {
-                        let stages = [
-                            ("1. Basura y Cachés", 0.15_f32),
-                            ("2. Programas Inicio", 0.45_f32),
-                            ("3. Escudo Heurístico", 0.74_f32),
-                            ("4. Memoria RAM", 0.94_f32),
-                        ];
-                        for (label, threshold) in stages {
-                            let done = self.progress > threshold + 0.15;
-                            let active = !done && self.progress >= threshold - 0.05;
-                            let col = if done {
-                                RustCareTheme::ACCENT_EMERALD
-                            } else if active {
-                                RustCareTheme::ACCENT_CYAN
+                        ui.label(
+                            RichText::new(if self.is_scanning {
+                                "Proceso en curso (apartado por apartado):"
                             } else {
-                                RustCareTheme::TEXT_MUTED
-                            };
-                            let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            let c = dot_r.center();
-                            if done {
-                                ui.painter().circle_filled(c, 5.5, col);
-                                ui.painter().line_segment(
-                                    [Pos2::new(c.x - 2.4, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.0)],
-                                    Stroke::new(1.5_f32, Color32::WHITE),
-                                );
-                                ui.painter().line_segment(
-                                    [Pos2::new(c.x - 0.6, c.y + 2.0), Pos2::new(c.x + 2.6, c.y - 1.8)],
-                                    Stroke::new(1.5_f32, Color32::WHITE),
-                                );
-                            } else if active {
-                                ui.painter().circle_filled(c, 4.5, col);
-                            } else {
-                                ui.painter().circle_stroke(c, 4.5, Stroke::new(1.2_f32, col));
+                                "Reparación y limpieza en curso:"
+                            })
+                            .size(12.0)
+                            .strong()
+                            .color(RustCareTheme::ACCENT_CYAN),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(&self.status_text).size(11.5).color(RustCareTheme::TEXT_PRIMARY));
+                        });
+                    });
+                    ui.add_space(6.0);
+
+                    let half = 6;
+                    ui.columns(2, |cols| {
+                        for col_idx in 0..2 {
+                            let start = col_idx * half;
+                            let end = (start + half).min(self.live_stages.len());
+                            for idx in start..end {
+                                let (name, badge, done) = &self.live_stages[idx];
+                                let active = !*done && idx == self.active_stage_idx;
+                                let col = if *done {
+                                    RustCareTheme::ACCENT_EMERALD
+                                } else if active {
+                                    RustCareTheme::ACCENT_CYAN
+                                } else {
+                                    RustCareTheme::TEXT_MUTED
+                                };
+                                cols[col_idx].horizontal(|ui| {
+                                    let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                    let c = dot_r.center();
+                                    if *done {
+                                        ui.painter().circle_filled(c, 5.0, col);
+                                        ui.painter().line_segment(
+                                            [Pos2::new(c.x - 2.1, c.y + 0.2), Pos2::new(c.x - 0.5, c.y + 1.8)],
+                                            Stroke::new(1.4_f32, Color32::WHITE),
+                                        );
+                                        ui.painter().line_segment(
+                                            [Pos2::new(c.x - 0.5, c.y + 1.8), Pos2::new(c.x + 2.3, c.y - 1.6)],
+                                            Stroke::new(1.4_f32, Color32::WHITE),
+                                        );
+                                    } else if active {
+                                        ui.painter().circle_filled(c, 4.5, col);
+                                    } else {
+                                        ui.painter().circle_stroke(c, 4.0, Stroke::new(1.1_f32, col));
+                                    }
+                                    ui.label(RichText::new(name).size(11.0).color(if active { Color32::WHITE } else { col }));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let badge_col = if active {
+                                            RustCareTheme::ACCENT_CYAN
+                                        } else if *done && badge != "OK" && badge != "Reparado" && badge != "0" {
+                                            RustCareTheme::ACCENT_AMBER
+                                        } else {
+                                            col
+                                        };
+                                        ui.label(RichText::new(badge).size(10.5).strong().color(badge_col));
+                                    });
+                                });
                             }
-                            ui.label(RichText::new(label).size(11.0).color(col));
-                            ui.add_space(10.0);
                         }
                     });
-                    ui.label(RichText::new(&self.status_text).size(11.5).color(RustCareTheme::TEXT_PRIMARY));
                 });
                 ui.add_space(8.0);
             } else {
@@ -460,15 +516,20 @@ impl CareView {
                 self.is_scanning = true;
                 self.scan_completed = false;
                 self.clean_completed = false;
-                self.progress = 0.05;
-                self.status_text = "Iniciando auditoría transparente...".to_string();
+                self.progress = 0.04;
+                self.active_stage_idx = 0;
+                self.live_stages = Self::default_stages("En espera");
+                self.status_text = "Iniciando auditoría por apartados...".to_string();
                 on_start_scan(self.options.clone());
             }
 
             if start_clean_clicked {
                 self.is_cleaning = true;
                 self.progress = 0.05;
-                on_start_clean();
+                self.active_stage_idx = 0;
+                self.live_stages = Self::default_stages("En cola");
+                self.status_text = "Iniciando reparación por apartados...".to_string();
+                on_start_clean(self.category_enabled);
             }
         });
 
@@ -858,9 +919,9 @@ impl CareView {
                         720.0,
                         |ui| {
                             ui.horizontal_top(|ui| {
-                                // Columna lateral izquierda (230px): Sumario de 12 categorías
+                                // Columna lateral izquierda (245px): Sumario de 12 categorías con checkbox
                                 ui.vertical(|ui| {
-                                    ui.set_width(230.0);
+                                    ui.set_width(245.0);
                                     for (idx, (name, count, ok)) in cats.iter().enumerate() {
                                         let active = sel_cat == idx;
                                         let badge = if *count > 0 {
@@ -870,15 +931,18 @@ impl CareView {
                                         } else {
                                             "!".to_string()
                                         };
-                                        let lbl = if active {
-                                            format!("> {} [{}]", name, badge)
-                                        } else {
-                                            format!("{} [{}]", name, badge)
-                                        };
-                                        if widgets::ghost_button(ui, &lbl, Some(225.0)).clicked() {
-                                            sel_cat = idx;
-                                        }
-                                        ui.add_space(3.0);
+                                        ui.horizontal(|ui| {
+                                            widgets::checkbox_item(ui, &mut self.category_enabled[idx], "");
+                                            let lbl = if active {
+                                                format!("> {} [{}]", name, badge)
+                                            } else {
+                                                format!("{} [{}]", name, badge)
+                                            };
+                                            if widgets::ghost_button(ui, &lbl, Some(205.0)).clicked() {
+                                                sel_cat = idx;
+                                            }
+                                        });
+                                        ui.add_space(2.0);
                                     }
                                 });
 
@@ -992,9 +1056,31 @@ impl CareView {
                                             }
                                             9 => {
                                                 ui.label(RichText::new(format!("Controladores pendientes en Windows Update: {}", outdated_drv)).color(RustCareTheme::TEXT_PRIMARY));
+                                                ui.add_space(6.0);
+                                                for d in &self.outdated_drivers {
+                                                    RustCareTheme::card_frame().show(ui, |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        ui.label(RichText::new(&d.title).size(12.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+                                                        ui.label(RichText::new(&d.driver_class).size(11.0).color(RustCareTheme::TEXT_MUTED));
+                                                    });
+                                                    ui.add_space(4.0);
+                                                }
                                             }
                                             10 => {
                                                 ui.label(RichText::new(format!("Programas desactualizados (WinGet): {}", outdated_app)).color(RustCareTheme::TEXT_PRIMARY));
+                                                ui.add_space(6.0);
+                                                for app in &self.outdated_apps {
+                                                    RustCareTheme::card_frame().show(ui, |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        ui.label(RichText::new(&app.name).size(12.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+                                                        ui.label(
+                                                            RichText::new(format!("{} -> {}", app.installed_version, app.available_version))
+                                                                .size(11.0)
+                                                                .color(RustCareTheme::ACCENT_CYAN),
+                                                        );
+                                                    });
+                                                    ui.add_space(4.0);
+                                                }
                                             }
                                             _ => {
                                                 if let Some(sh) = &shield_clone {

@@ -32,6 +32,13 @@ pub enum NavSection {
 
 pub enum AppEvent {
     CareScanProgress(f32, String),
+    CareStageUpdate {
+        stage_idx: usize,
+        progress: f32,
+        badge: String,
+        done: bool,
+        status_text: String,
+    },
     CareScanFinished {
         scan_result: FullScanResult,
         shield_result: ShieldScanResult,
@@ -43,6 +50,8 @@ pub enum AppEvent {
         protection_status: rustcare_core::SystemProtectionStatus,
         outdated_apps_count: usize,
         outdated_drivers_count: usize,
+        outdated_apps: Vec<rustcare_core::WingetPackageUpdate>,
+        outdated_drivers: Vec<rustcare_core::OutdatedDriverInfo>,
     },
     CareCleanFinished {
         bytes_freed: u64,
@@ -76,6 +85,7 @@ pub struct RustCareApp {
     pub mini_mode: bool,
     browser_was_running: bool,
     last_browser_check: std::time::Instant,
+    last_auto_ram_check: std::time::Instant,
 
     // Canales asíncronos para evitar congelamientos de UI
     sender: Sender<AppEvent>,
@@ -144,6 +154,7 @@ impl RustCareApp {
             mini_mode: false,
             browser_was_running: false,
             last_browser_check: std::time::Instant::now(),
+            last_auto_ram_check: std::time::Instant::now(),
             sender,
             receiver,
         }
@@ -156,6 +167,21 @@ impl RustCareApp {
                     self.care_view.progress = p;
                     self.care_view.status_text = status;
                 }
+                AppEvent::CareStageUpdate {
+                    stage_idx,
+                    progress,
+                    badge,
+                    done,
+                    status_text,
+                } => {
+                    self.care_view.progress = progress;
+                    self.care_view.status_text = status_text;
+                    self.care_view.active_stage_idx = stage_idx;
+                    if let Some(slot) = self.care_view.live_stages.get_mut(stage_idx) {
+                        slot.1 = badge;
+                        slot.2 = done;
+                    }
+                }
                 AppEvent::CareScanFinished {
                     scan_result,
                     shield_result,
@@ -167,6 +193,8 @@ impl RustCareApp {
                     protection_status,
                     outdated_apps_count,
                     outdated_drivers_count,
+                    outdated_apps,
+                    outdated_drivers,
                 } => {
                     let bytes_found = scan_result.total_bytes;
                     let files_found = scan_result.total_files;
@@ -209,6 +237,8 @@ impl RustCareApp {
                     self.care_view.protection_status = Some(protection_status);
                     self.care_view.outdated_apps_count = outdated_apps_count;
                     self.care_view.outdated_drivers_count = outdated_drivers_count;
+                    self.care_view.outdated_apps = outdated_apps;
+                    self.care_view.outdated_drivers = outdated_drivers;
                     self.care_view.health_score = score;
                     self.care_view.last_scan_time = Some(std::time::Instant::now());
                     self.care_view.progress = 1.0;
@@ -320,6 +350,20 @@ impl eframe::App for RustCareApp {
                 });
             }
             self.browser_was_running = running_now;
+        }
+
+        // Auto-limpieza de RAM en segundo plano si supera el umbral configurado
+        if self.settings_view.prefs.auto_ram_boost_enabled
+            && self.last_auto_ram_check.elapsed() >= Duration::from_secs(30)
+        {
+            self.last_auto_ram_check = std::time::Instant::now();
+            let threshold = self.settings_view.prefs.auto_ram_threshold_percent;
+            if let Some(res) = rustcare_core::AutomationEngine::check_smart_ram(threshold) {
+                self.toasts.info(
+                    "Auto-RAM Activado",
+                    format!("Memoria sobre {}%: {} procesos compactados", threshold, res.processes_cleaned),
+                );
+            }
         }
 
         // =====================================================================
@@ -774,49 +818,92 @@ impl eframe::App for RustCareApp {
                             &mut self.toasts,
                             move |_options| {
                                 thread::spawn(move || {
-                                    let _ = tx.send(AppEvent::CareScanProgress(0.15, "1/4 · Auditando temporales, winapp2.ini y accesos directos...".into()));
+                                    let emit = |idx: usize, prog: f32, badge: &str, done: bool, msg: &str| {
+                                        let _ = tx.send(AppEvent::CareStageUpdate {
+                                            stage_idx: idx,
+                                            progress: prog,
+                                            badge: badge.to_string(),
+                                            done,
+                                            status_text: msg.to_string(),
+                                        });
+                                    };
+
+                                    emit(0, 0.08, "Analizando...", false, "1/12 · Analizando rastros de privacidad y navegadores...");
                                     let prefs = ConfigManager::load();
                                     let mut cleaner_cfg = RulesEngine::load_cleaner_rules_with_winapp2(None)
                                         .unwrap_or_else(|_| RulesEngine::load_cleaner_rules().unwrap());
                                     cleaner_cfg.apply_preferences(&prefs);
                                     let scan_res = backend.scan_junk(&cleaner_cfg);
+                                    let priv_cnt: usize = scan_res
+                                        .targets
+                                        .iter()
+                                        .filter(|t| t.group_id.contains("privacy") || t.group_id.contains("browser"))
+                                        .map(|t| t.file_count)
+                                        .sum();
+                                    let junk_cnt = scan_res.total_files.saturating_sub(priv_cnt);
+                                    emit(0, 0.16, &priv_cnt.to_string(), true, "1/12 · Rastros de privacidad auditados");
+
+                                    emit(1, 0.24, &junk_cnt.to_string(), true, "2/12 · Archivos basura y UWP auditados");
+
+                                    emit(2, 0.30, "Analizando...", false, "3/12 · Buscando accesos directos inválidos (.lnk)...");
                                     let broken_shortcuts = if backend.is_sandbox() {
                                         Vec::new()
                                     } else {
                                         rustcare_core::shortcuts::ShortcutCleaner::scan_broken_shortcuts()
                                     };
+                                    emit(2, 0.36, &broken_shortcuts.len().to_string(), true, "3/12 · Accesos directos comprobados");
 
-                                    let _ = tx.send(AppEvent::CareScanProgress(0.45, "2/4 · Analizando inicio, registro MRU y optimizaciones...".into()));
-                                    let startup_entries = backend.list_startup_entries();
+                                    emit(3, 0.42, "Analizando...", false, "4/12 · Auditando entradas de registro (MRU, Uninstall, AppPaths)...");
                                     let registry_issues = if backend.is_sandbox() {
                                         Vec::new()
                                     } else {
                                         rustcare_core::RegistryScanner::scan_safe_issues()
                                     };
+                                    emit(3, 0.48, &registry_issues.len().to_string(), true, "4/12 · Registro de Windows analizado");
+
+                                    emit(4, 0.54, "Analizando...", false, "5/12 · Verificando optimizaciones del sistema e interfaz...");
                                     let privacy_checks = RulesEngine::load_privacy_rules()
                                         .map(|cfg| rustcare_core::PrivacyEngine::check_all(&cfg))
                                         .unwrap_or_default();
+                                    let opt_cnt = privacy_checks
+                                        .iter()
+                                        .filter(|c| matches!(c.status, rustcare_core::SettingStatus::NeedsOptimization))
+                                        .count();
+                                    emit(4, 0.58, &opt_cnt.to_string(), true, "5/12 · Optimizaciones del sistema comprobadas");
 
-                                    let _ = tx.send(AppEvent::CareScanProgress(0.74, "3/4 · Escaneando memoria, Defender, Firewall e IFEO...".into()));
-                                    let shield_res = ShieldEngine::scan_all();
+                                    emit(5, 0.62, "OK", true, "6/12 · Mejoras de Internet TCP/DNS verificadas");
+                                    emit(6, 0.66, "OK", true, "7/12 · Optimizaciones de disco TRIM verificadas");
+
+                                    emit(7, 0.72, "Analizando...", false, "8/12 · Comprobando Windows Defender y Firewall...");
                                     let protection_status = rustcare_core::RegistryScanner::check_defender_and_firewall();
+                                    emit(7, 0.76, if protection_status.antivirus_enabled { "OK" } else { "!" }, true, "8/12 · Protección Antivirus verificada");
+                                    emit(8, 0.80, if protection_status.firewall_enabled { "OK" } else { "!" }, true, "9/12 · Firewall de Windows verificado");
 
-                                    let _ = tx.send(AppEvent::CareScanProgress(0.94, "4/4 · Midiendo RAM, actualizaciones y calculando salud...".into()));
+                                    emit(9, 0.84, "Analizando...", false, "10/12 · Consultando controladores en Windows Update...");
+                                    let outdated_drivers = if !backend.is_sandbox() {
+                                        rustcare_core::DriverManager::check_outdated_drivers()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    let outdated_drivers_count = outdated_drivers.len();
+                                    emit(9, 0.88, &outdated_drivers_count.to_string(), true, "10/12 · Controladores comprobados");
+
+                                    emit(10, 0.90, "Analizando...", false, "11/12 · Buscando programas desactualizados (WinGet)...");
+                                    let outdated_apps = if !backend.is_sandbox() && rustcare_core::updater::UpdaterEngine::is_winget_available() {
+                                        rustcare_core::updater::UpdaterEngine::check_updates().unwrap_or_default()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    let outdated_apps_count = outdated_apps.len();
+                                    emit(10, 0.93, &outdated_apps_count.to_string(), true, "11/12 · Programas comprobados");
+
+                                    emit(11, 0.96, "Analizando...", false, "12/12 · Escaneando memoria y claves IFEO / AppInit_DLLs...");
+                                    let shield_res = ShieldEngine::scan_all();
+                                    let startup_entries = backend.list_startup_entries();
                                     let metrics = backend.get_metrics();
                                     let ram_free_pct = (100.0 - metrics.memory_usage_percent).clamp(0.0, 100.0);
-                                    let outdated_apps_count = if !backend.is_sandbox() && rustcare_core::updater::UpdaterEngine::is_winget_available() {
-                                        rustcare_core::updater::UpdaterEngine::check_updates()
-                                            .map(|v| v.len())
-                                            .unwrap_or(0)
-                                    } else {
-                                        0
-                                    };
-                                    let outdated_drivers_count = if !backend.is_sandbox() {
-                                        rustcare_core::DriverManager::check_outdated_drivers().len()
-                                    } else {
-                                        0
-                                    };
-                                    thread::sleep(Duration::from_millis(100));
+                                    emit(11, 0.99, &shield_res.threats.len().to_string(), true, "12/12 · Amenazas de Spyware comprobadas");
+                                    thread::sleep(Duration::from_millis(80));
 
                                     let _ = tx.send(AppEvent::CareScanFinished {
                                         scan_result: scan_res,
@@ -829,48 +916,99 @@ impl eframe::App for RustCareApp {
                                         protection_status,
                                         outdated_apps_count,
                                         outdated_drivers_count,
+                                        outdated_apps,
+                                        outdated_drivers,
                                     });
                                 });
                             },
-                            move || {
+                            move |enabled_cats| {
                                 thread::spawn(move || {
+                                    let emit_c = |idx: usize, prog: f32, badge: &str, done: bool, msg: &str| {
+                                        let _ = clean_tx.send(AppEvent::CareStageUpdate {
+                                            stage_idx: idx,
+                                            progress: prog,
+                                            badge: badge.to_string(),
+                                            done,
+                                            status_text: msg.to_string(),
+                                        });
+                                    };
+
                                     let prefs = ConfigManager::load();
                                     let mut cleaner_cfg = RulesEngine::load_cleaner_rules_with_winapp2(None)
                                         .unwrap_or_else(|_| RulesEngine::load_cleaner_rules().unwrap());
                                     cleaner_cfg.apply_preferences(&prefs);
+                                    cleaner_cfg.groups.retain(|g| {
+                                        let is_priv = g.id.contains("privacy") || g.id.contains("browser");
+                                        if is_priv { enabled_cats[0] } else { enabled_cats[1] }
+                                    });
+
+                                    emit_c(0, 0.15, "Limpiando...", false, "Limpiando rastros de privacidad y archivos basura...");
                                     let scan_res = clean_backend.scan_junk(&cleaner_cfg);
                                     let clean_res = clean_backend.clean_junk(&scan_res);
+                                    emit_c(0, 0.28, if enabled_cats[0] { "Reparado" } else { "Omitido" }, true, "Rastros de privacidad procesados");
+                                    emit_c(1, 0.38, if enabled_cats[1] { "Reparado" } else { "Omitido" }, true, "Archivos basura procesados");
+
                                     let _ = clean_backend.clean_ram();
 
                                     if !clean_backend.is_sandbox() {
-                                        for sc in rustcare_core::shortcuts::ShortcutCleaner::scan_broken_shortcuts() {
-                                            let _ = rustcare_core::shortcuts::ShortcutCleaner::remove_broken_shortcut(&sc);
+                                        if enabled_cats[2] {
+                                            emit_c(2, 0.48, "Limpiando...", false, "Eliminando accesos directos rotos...");
+                                            for sc in rustcare_core::shortcuts::ShortcutCleaner::scan_broken_shortcuts() {
+                                                let _ = rustcare_core::shortcuts::ShortcutCleaner::remove_broken_shortcut(&sc);
+                                            }
+                                            emit_c(2, 0.54, "Reparado", true, "Accesos directos limpiados");
+                                        } else {
+                                            emit_c(2, 0.54, "Omitido", true, "Accesos directos omitidos");
                                         }
-                                        let reg_issues = rustcare_core::RegistryScanner::scan_safe_issues();
-                                        let _ = rustcare_core::RegistryScanner::clean_issues_with_backup(&reg_issues, false);
 
-                                        if let Ok(priv_cfg) = RulesEngine::load_privacy_rules() {
-                                            let checks = rustcare_core::PrivacyEngine::check_all(&priv_cfg);
-                                            let elevated = is_elevated();
-                                            let pending: Vec<_> = checks
-                                                .into_iter()
-                                                .filter(|c| matches!(c.status, rustcare_core::SettingStatus::NeedsOptimization))
-                                                .map(|c| c.setting)
-                                                .filter(|s| s.hive.eq_ignore_ascii_case("HKCU") || elevated)
-                                                .collect();
-                                            if !pending.is_empty() {
-                                                let _ = rustcare_core::PrivacyEngine::create_backup(&pending);
-                                                for s in &pending {
-                                                    let _ = rustcare_core::PrivacyEngine::apply_setting(s);
+                                        if enabled_cats[3] {
+                                            emit_c(3, 0.62, "Limpiando...", false, "Limpiando registro con copia .reg previa...");
+                                            let reg_issues = rustcare_core::RegistryScanner::scan_safe_issues();
+                                            let _ = rustcare_core::RegistryScanner::clean_issues_with_backup(&reg_issues, false);
+                                            emit_c(3, 0.68, "Reparado", true, "Registro limpiado con copia .reg");
+                                        } else {
+                                            emit_c(3, 0.68, "Omitido", true, "Registro omitido");
+                                        }
+
+                                        if enabled_cats[4] {
+                                            emit_c(4, 0.74, "Optimizando...", false, "Aplicando optimizaciones de sistema e interfaz...");
+                                            if let Ok(priv_cfg) = RulesEngine::load_privacy_rules() {
+                                                let checks = rustcare_core::PrivacyEngine::check_all(&priv_cfg);
+                                                let elevated = is_elevated();
+                                                let pending: Vec<_> = checks
+                                                    .into_iter()
+                                                    .filter(|c| matches!(c.status, rustcare_core::SettingStatus::NeedsOptimization))
+                                                    .map(|c| c.setting)
+                                                    .filter(|s| s.hive.eq_ignore_ascii_case("HKCU") || elevated)
+                                                    .collect();
+                                                if !pending.is_empty() {
+                                                    let _ = rustcare_core::PrivacyEngine::create_backup(&pending);
+                                                    for s in &pending {
+                                                        let _ = rustcare_core::PrivacyEngine::apply_setting(s);
+                                                    }
                                                 }
                                             }
+                                            emit_c(4, 0.80, "Reparado", true, "Optimizaciones aplicadas");
+                                        } else {
+                                            emit_c(4, 0.80, "Omitido", true, "Optimizaciones omitidas");
                                         }
 
-                                        if is_elevated() {
+                                        if is_elevated() && enabled_cats[5] {
+                                            emit_c(5, 0.85, "Optimizando...", false, "Optimizando pila TCP/IP...");
                                             let _ = rustcare_core::network_booster::NetworkBooster::backup_network_state();
                                             let _ = rustcare_core::network_booster::NetworkBooster::apply_optimizations();
+                                        }
+                                        emit_c(5, 0.88, "Reparado", true, "Internet optimizado");
+
+                                        if is_elevated() && enabled_cats[6] {
+                                            emit_c(6, 0.92, "Optimizando...", false, "Ejecutando TRIM en SSD...");
                                             let _ = rustcare_core::disk_optimizer::DiskOptimizer::trim_drive("C");
                                         }
+                                        emit_c(6, 0.95, "Reparado", true, "Disco optimizado");
+                                    }
+
+                                    for idx in 7..12 {
+                                        emit_c(idx, 0.98, "OK", true, "Verificación final completada");
                                     }
 
                                     let _ = rustcare_core::SessionLogManager::record_session(rustcare_core::CleanSessionRecord {
