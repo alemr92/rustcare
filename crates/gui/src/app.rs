@@ -411,7 +411,14 @@ impl eframe::App for RustCareApp {
                         p.line_segment([Pos2::new(cl_c.x - 4.5, cl_c.y - 4.5), Pos2::new(cl_c.x + 4.5, cl_c.y + 4.5)], Stroke::new(1.4, cl_col));
                         p.line_segment([Pos2::new(cl_c.x + 4.5, cl_c.y - 4.5), Pos2::new(cl_c.x - 4.5, cl_c.y + 4.5)], Stroke::new(1.4, cl_col));
                         if close_resp.clicked() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            if self.settings_view.prefs.minimize_to_tray_on_close {
+                                self.mini_mode = true;
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(400.0, 270.0)));
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                                self.toasts.info("Minimizado en Modo Compacto", "RustCare sigue activo en segundo plano.");
+                            } else {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
                         }
 
                         // Botón Maximizar / Restaurar (□)
@@ -771,15 +778,19 @@ impl eframe::App for RustCareApp {
                         });
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            if crate::widgets::neon_button(ui, "Analizar 1-Clic", Some(165.0)).clicked() {
+                            if crate::widgets::neon_button(ui, "Analizar 1-Clic", Some(135.0)).clicked() {
                                 self.mini_mode = false;
                                 self.current_section = NavSection::Care;
                                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1150.0, 720.0)));
                             }
-                            ui.add_space(8.0);
-                            if crate::widgets::ghost_button(ui, "Liberar RAM", Some(165.0)).clicked() {
+                            ui.add_space(6.0);
+                            if crate::widgets::ghost_button(ui, "Liberar RAM", Some(120.0)).clicked() {
                                 let res = self.backend.clean_ram();
                                 self.toasts.success("RAM Optimizada", format!("{} procesos compactados", res.processes_cleaned));
+                            }
+                            ui.add_space(6.0);
+                            if crate::widgets::ghost_button(ui, "Salir", Some(70.0)).clicked() {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                             }
                         });
                         ui.add_space(10.0);

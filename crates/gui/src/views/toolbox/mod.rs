@@ -66,6 +66,7 @@ pub enum ToolboxTab {
     WinFix,
     SmartHealth,
     RegistryHives,
+    SurfingProtection,
 }
 
 pub struct ToolboxView {
@@ -237,7 +238,7 @@ impl ToolboxView {
         ui: &mut Ui,
         backend: &Arc<dyn SystemBackend>,
     ) -> Option<crate::app::NavSection> {
-        let mut nav_request: Option<crate::app::NavSection> = None;
+        let nav_request: Option<crate::app::NavSection> = None;
 
         // Actualizar telemetría real cada 900ms sin saturar la UI
         if self.last_metrics_snapshot.is_none()
@@ -313,6 +314,7 @@ impl ToolboxView {
                     ToolboxTab::WinFix => "Win Fix · Reparador de Windows, DNS y Espacio Libre",
                     ToolboxTab::SmartHealth => "Salud S.M.A.R.T. de Discos Físicos",
                     ToolboxTab::RegistryHives => "Análisis de Colmenas del Registro",
+                    ToolboxTab::SurfingProtection => "Surfing Protection · Bloqueo hosts y Extensiones",
                     ToolboxTab::Overview => "",
                 };
                 ui.label(RichText::new(title).strong().color(RustCareTheme::ACCENT_CYAN));
@@ -347,6 +349,7 @@ impl ToolboxView {
             ToolboxTab::WinFix => self.render_win_fix(ui),
             ToolboxTab::SmartHealth => self.render_smart_health(ui),
             ToolboxTab::RegistryHives => self.render_registry_hives(ui),
+            ToolboxTab::SurfingProtection => self.render_surfing_protection(ui),
         }
 
         // Slide-Over Drawer (estilo Vaul) para vista rápida sin perder el Bento Grid
@@ -885,6 +888,7 @@ impl ToolboxView {
                 ("Win Fix & DNS", ToolboxTab::WinFix),
                 ("Salud S.M.A.R.T.", ToolboxTab::SmartHealth),
                 ("Colmenas Registro", ToolboxTab::RegistryHives),
+                ("Surfing & Extensiones", ToolboxTab::SurfingProtection),
             ];
 
             for (name, tab) in extra_tools {
@@ -1007,6 +1011,67 @@ impl ToolboxView {
                                 .color(RustCareTheme::ACCENT_CYAN),
                         );
                     });
+                });
+            }
+        });
+    }
+
+    fn render_surfing_protection(&mut self, ui: &mut Ui) {
+        let hosts_on = rustcare_core::SurfingProtectionEngine::is_hosts_protection_enabled();
+        RustCareTheme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Surfing Protection (Bloqueo en hosts)").size(15.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new(if hosts_on {
+                            "Activo: bloqueando dominios conocidos de telemetría, adware y tracking en etc\\hosts."
+                        } else {
+                            "Inactivo: pulsa Activar para bloquear dominios de tracking/adware con copia .bak previa."
+                        })
+                        .small()
+                        .color(if hosts_on { RustCareTheme::ACCENT_EMERALD } else { RustCareTheme::TEXT_MUTED }),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let lbl = if hosts_on { "Desactivar hosts" } else { "Activar Protección hosts" };
+                    if neon_button(ui, lbl, Some(180.0)).clicked() {
+                        match rustcare_core::SurfingProtectionEngine::set_hosts_protection(!hosts_on) {
+                            Ok(msg) => self.network_msg = Some(msg),
+                            Err(e) => self.network_msg = Some(format!("Hosts: {}", e)),
+                        }
+                    }
+                });
+            });
+            if let Some(msg) = &self.network_msg {
+                ui.add_space(6.0);
+                ui.label(RichText::new(msg).small().color(RustCareTheme::ACCENT_CYAN));
+            }
+        });
+
+        ui.add_space(10.0);
+
+        let exts = rustcare_core::SurfingProtectionEngine::audit_browser_extensions();
+        RustCareTheme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("Auditoría de Extensiones de Navegador ({})", exts.len())).size(15.0).strong().color(RustCareTheme::TEXT_PRIMARY));
+            ui.add_space(6.0);
+            if exts.is_empty() {
+                ui.label(RichText::new("No se detectaron extensiones en Chrome, Edge o Brave.").color(RustCareTheme::TEXT_MUTED));
+            } else {
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    for ext in exts {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("[{}]", ext.browser)).small().color(RustCareTheme::ACCENT_CYAN));
+                            ui.label(RichText::new(&ext.name).strong().color(RustCareTheme::TEXT_PRIMARY));
+                            ui.label(RichText::new(format!("v{}", ext.version)).small().color(RustCareTheme::TEXT_MUTED));
+                            if ext.broad_permissions {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new("Permisos amplios").small().color(RustCareTheme::ACCENT_AMBER));
+                                });
+                            }
+                        });
+                    }
                 });
             }
         });
